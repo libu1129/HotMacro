@@ -22,7 +22,7 @@ namespace HotMacro.Tests
     /// 클릭·키는 이 시험이 띄운 맨 위 창에만 보낸다(보내기 전에 그 자리가 시험 창인지 확인).
     /// 잠금 화면·화면 보호기·다른 데스크톱이면 아무것도 보내지 않고 끝낸다.
     /// </summary>
-    internal static class InteractiveTests
+    internal static partial class InteractiveTests
     {
         private static readonly StringBuilder Log = new StringBuilder();
         private static int _failures;
@@ -32,7 +32,7 @@ namespace HotMacro.Tests
         private static IntPtr _hwnd;
         private static int _clicks, _doubles, _rights, _wheel;
         private static Timer _watchdog;
-        private const int WatchdogMs = 150_000;
+        private const int WatchdogMs = 240_000;
 
         /// <summary>자기 창 막기를 끈 실제 입력 장치(시험 창이 같은 프로세스라서).</summary>
         private sealed class TestSink : IInputSink
@@ -73,7 +73,7 @@ namespace HotMacro.Tests
                 _win.Show();
                 app.Run();
                 code = _failures == 0 ? 0 : 1;
-                Line($"끝: 실패 {_failures}");
+                Line($"끝: 실패 {_failures} · 미판정 {_undetermined}");
                 return code;
             }
             catch (Exception ex)
@@ -105,7 +105,8 @@ namespace HotMacro.Tests
             Environment.Exit(5);
         }
 
-        private static readonly int[] ModifierVks = { 0x10, 0x11, 0x12 };
+        // 수식키와, 실제 앱의 누르고 있기 시험이 누르는 W·F11(시험이 중간에 끝나 앱이 누른 채 꺼져도 떼도록)
+        private static readonly int[] ModifierVks = { 0x10, 0x11, 0x12, 0x57, 0x7A };
 
         private static List<int> ModifiersDown() => ModifierVks.Where(vk => (GetAsyncKeyState(vk) & 0x8000) != 0).ToList();
 
@@ -163,7 +164,7 @@ namespace HotMacro.Tests
             _button.PreviewMouseWheel += (s, e) => _wheel += e.Delta;
             _box = new TextBox { Height = 110, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10), FontSize = 14 };
             var panel = new StackPanel();
-            panel.Children.Add(new TextBlock { Text = "HotMacro 대화형 시험 중입니다. 마우스·키보드를 건드리지 마세요(1분쯤).", Margin = new Thickness(10), TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock { Text = "HotMacro 대화형 시험 중입니다. 마우스·키보드를 건드리지 마세요(2분쯤).", Margin = new Thickness(10), TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(_button);
             panel.Children.Add(_box);
             _win = new Window
@@ -177,6 +178,7 @@ namespace HotMacro.Tests
                 Background = Brushes.White,
             };
             _win.SourceInitialized += (s, e) => _hwnd = new WindowInteropHelper(_win).Handle;
+            RecordInputTimes();
         }
 
         private static T Ui<T>(Func<T> f) => _win.Dispatcher.Invoke(f);
@@ -292,6 +294,12 @@ namespace HotMacro.Tests
                 }
                 Check("정규화 좌표가 같은 픽셀로", worst == 0, $"{points.Count}점 중 최대 오차 {worst}px {worstAt}");
 
+                // 6b. 모니터 안 판정(입력 없음), 6c. 화면에서 고르기(누를 자리마다 시험 창을 깔아 둠)
+                MonitorPredicateCheck();
+                PickerCheck();
+                Ui(() => { _win.Activate(); });
+                Thread.Sleep(300);
+
                 // 7. 글자·키(글 칸을 눌러 포커스를 준 뒤)
                 var boxPt = CenterOf(_box);
                 if (!OursAt(boxPt)) { Check("글 칸이 맨 위", false, "그만둠"); return; }
@@ -364,7 +372,13 @@ namespace HotMacro.Tests
                 Ui(() => _win.WindowState = WindowState.Normal);
 
                 // 10. 실제 앱 전체 흐름: 휴대 모드로 띄운 HotMacro가 단축키로 이 시험 창(다른 프로세스)에 입력을 보내는지
-                AppFlow(outDir);
+                // 시험 코드 쪽 예외(그림 찍기 등)로 뒤 항목까지 건너뛰지 않게 따로 잡는다. 안전 확인으로 멈춘 것은 그대로 끝낸다.
+                try { AppFlow(outDir); }
+                catch (AbortException) { throw; }
+                catch (Exception ex) { Check("앱 전체 흐름 진행", false, ex.ToString()); }
+
+                // 11. 저장 위치가 모니터 사이 빈 곳일 때 창 보정(보통·최대화), 숫자 칸 닫기 저장
+                AppPlacementChecks(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "HotMacro.exe"));
             }
             catch (AbortException ex)
             {
@@ -376,6 +390,7 @@ namespace HotMacro.Tests
             }
             finally
             {
+                ReleaseModifiers(); // 중간에 끝나 앱이 누른 키가 남았으면 뗀다
                 SetCursorPos(startX, startY);
                 Ui(() => Application.Current.Shutdown());
             }
@@ -518,6 +533,8 @@ namespace HotMacro.Tests
             settings.Macros.Add(E2EMacro("E2E 켜고 끄기", KeyToggle, 200, 50, ClickAt(btn, returnCursor: true)));
             settings.Macros.Add(E2EMacro("E2E 글자", KeyText, 1, 300, ClickAt(box), new MacroStep { Kind = StepKind.Text, Text = TypedText }));
             settings.Macros.Add(E2EMacro("E2E 더블클릭", KeyDouble, 1, 100, WaitStep(700), ClickAt(btn, 2)));
+            settings.Macros.Add(E2EMacro("E2E W 누르고 있기", KeyHoldW, 1, 100, new MacroStep { Kind = StepKind.Key, Key = new KeyCombo(KeyMods.None, 0x57), HoldMs = 1500 }));
+            settings.Macros.Add(E2EMacro("E2E Shift 누르고 있기", KeyHoldShift, 1, 100, new MacroStep { Kind = StepKind.Key, Key = new KeyCombo(KeyMods.Shift, 0x7A), HoldMs = 1500 }));
 
             string src = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "HotMacro.exe");
             string dir = Path.Combine(Path.GetTempPath(), "HotMacroInteractive-" + Guid.NewGuid().ToString("N").Substring(0, 8));
@@ -525,7 +542,7 @@ namespace HotMacro.Tests
             string exe = Path.Combine(dir, "HotMacro.exe");
             string settingsPath = Path.Combine(dir, SettingsStore.PortableFileName);
             Process p = null, p2 = null;
-            MenuProbe probe = null;
+            MenuProbe probe = null, probeMenu = null;
             using (var job = new KillOnCloseJob())
             {
                 try
@@ -534,6 +551,7 @@ namespace HotMacro.Tests
                     {
                         GetWindowRect(_hwnd, out RECT wr);
                         probe = new MenuProbe(wr.Right + 12, wr.Top);
+                        probeMenu = new MenuProbe(wr.Right + 12, wr.Top + 170, menuBar: true);
                     }
                     catch (InvalidOperationException ex)
                     {
@@ -559,7 +577,7 @@ namespace HotMacro.Tests
                     HotkeyManager hk = Ui(() => new HotkeyManager());
                     try
                     {
-                        foreach (var k in new[] { KeyCount, KeyToggle, KeyText, KeyDouble, KeyStopAll })
+                        foreach (var k in new[] { KeyCount, KeyToggle, KeyText, KeyDouble, KeyStopAll, KeyHoldW, KeyHoldShift })
                         {
                             string err = null;
                             bool mine = Ui(() => hk.TryRegister(k, () => { }, out err));
@@ -649,6 +667,9 @@ namespace HotMacro.Tests
                                 menuD == true ? "메뉴 모드에 듦" : "메뉴 모드 아님 · 대조(Alt만 누름)는 메뉴 모드에 듦");
                         else if (menuCtl == false)
                             Line("     가림 키: 대조(Alt만 누름)에서도 메뉴 모드가 안 생겨 판정하지 못함");
+
+                        // D2. 메뉴 막대가 있는 창, 가림 키 없는 대조 포함
+                        if (probeMenu != null) MenuBarAltCheck(probeMenu, btn, parkClear);
                     }
 
                     // B. 단축키로 켜고 다시 눌러 멈춤(도는 동안 커서 옆 알림·앱 창을 찍는다). 200번(10초) 전에 멈춰야 한다.
@@ -688,6 +709,10 @@ namespace HotMacro.Tests
                         }
                     }
 
+                    // E. 보통 키 누르고 있기 동안 다른 매크로가 도는지, Shift 누르고 있기 동안은 기다리는지
+                    if (quiet && registered.Contains(KeyToggle) && registered.Contains(KeyHoldW) && registered.Contains(KeyHoldShift))
+                        quiet = KeyHoldConcurrencyCheck(btn, parkClear);
+
                     // 글자: 실제 앱이 이 시험 창(다른 프로세스)의 글 칸을 누르고 한글·이모지를 넣는다
                     if (registered.Contains(KeyText) && !quiet)
                         Line("     (켜고 끄기 매크로가 아직 돌고 있어 글자 시험은 건너뜀)");
@@ -721,7 +746,7 @@ namespace HotMacro.Tests
                     Check("창 닫기로 끝남", closed, closed ? $"끝남 코드 {p.ExitCode}" : "6초 안에 안 끝남");
                     DateTime afterClose = File.GetLastWriteTimeUtc(settingsPath);
                     var saved = SettingsSerializer.FromJson(File.ReadAllText(settingsPath, Encoding.UTF8));
-                    Check("끝낼 때 설정 저장", closed && afterClose > beforeClose && saved.Macros.Count == 4 && saved.Macros[1].Name == "E2E 켜고 끄기" && File.Exists(settingsPath + ".bak"),
+                    Check("끝낼 때 설정 저장", closed && afterClose > beforeClose && saved.Macros.Count == 6 && saved.Macros[1].Name == "E2E 켜고 끄기" && File.Exists(settingsPath + ".bak"),
                         $"닫은 뒤 파일 {(afterClose > beforeClose ? "새로 씀" : "그대로")} · 매크로 {saved.Macros.Count}개 · .bak {(File.Exists(settingsPath + ".bak") ? "있음" : "없음")}");
                 }
                 finally
@@ -735,13 +760,16 @@ namespace HotMacro.Tests
                         catch (InvalidOperationException) { }
                         catch (System.ComponentModel.Win32Exception) { }
                     }
+                    var heldAtKill = ModifiersDown(); // 판정용으로 먼저 본 뒤
+                    ReleaseModifiers();               // 아래 정리가 터져도 키가 눌린 채 남지 않게 곧바로 뗀다
                     probe?.Dispose();
+                    probeMenu?.Dispose();
                     string log = Path.Combine(dir, "error.log");
                     Check("실제 앱 오류 기록 없음", !File.Exists(log), File.Exists(log) ? File.ReadAllText(log) : "error.log 없음");
                     var left = Process.GetProcessesByName("HotMacro").Select(x => x.Id).Where(id => id == _appPid || (_app2Pid != 0 && id == _app2Pid)).ToList();
                     Check("시험용 HotMacro가 남지 않음", left.Count == 0, left.Count == 0 ? "남은 프로세스 없음" : "남음: " + string.Join(",", left));
-                    var held = ModifiersDown();
-                    Check("끝나고 눌린 수식키 없음", held.Count == 0, held.Count == 0 ? "Ctrl·Alt·Shift 모두 떼어짐" : "눌린 키: " + string.Join(",", held.Select(v => "0x" + v.ToString("X2"))));
+                    var held = heldAtKill;
+                    Check("끝나고 눌린 키 없음", held.Count == 0, held.Count == 0 ? "Ctrl·Alt·Shift·W·F11 모두 떼어짐" : "눌린 키: " + string.Join(",", held.Select(v => "0x" + v.ToString("X2"))));
                     ReleaseModifiers();
                     _appPid = 0;
                     _app2Pid = 0;
@@ -779,20 +807,22 @@ namespace HotMacro.Tests
             private System.Windows.Forms.Form _form;
             private uint _threadId;
 
-            public MenuProbe(int x, int y)
+            public MenuProbe(int x, int y, bool menuBar = false)
             {
                 _thread = new Thread(() =>
                 {
                     _threadId = GetCurrentThreadId();
                     _form = new System.Windows.Forms.Form
                     {
-                        Text = "HotMacro 시험 — 메뉴 확인",
+                        Text = menuBar ? "HotMacro 시험 — 메뉴 막대" : "HotMacro 시험 — 메뉴 확인",
                         StartPosition = System.Windows.Forms.FormStartPosition.Manual,
                         Location = new System.Drawing.Point(x, y),
                         Size = new System.Drawing.Size(320, 150),
                         TopMost = true,
                         ShowInTaskbar = false,
                     };
+                    if (menuBar)
+                        _form.Menu = new System.Windows.Forms.MainMenu(new[] { new System.Windows.Forms.MenuItem("파일(&F)"), new System.Windows.Forms.MenuItem("편집(&E)") });
                     _form.Controls.Add(new System.Windows.Forms.Label
                     {
                         Text = "Alt 키 시험용 창입니다.",
@@ -842,37 +872,70 @@ namespace HotMacro.Tests
             }
         }
 
+        /// <summary>진단용 그림. 실패해도 시험을 멈추지 않는다.</summary>
         private static void CaptureWindow(IntPtr h, string path)
         {
-            GetWindowRect(h, out RECT r);
-            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
-            if (w <= 0 || hh <= 0) return;
-            using (var bmp = new System.Drawing.Bitmap(w, hh))
+            try
             {
-                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                GetWindowRect(h, out RECT r);
+                int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+                if (w <= 0 || hh <= 0) return;
+                using (var bmp = new System.Drawing.Bitmap(w, hh))
                 {
-                    IntPtr dc = g.GetHdc();
-                    PrintWindow(h, dc, 2 /*PW_RENDERFULLCONTENT*/);
-                    g.ReleaseHdc(dc);
+                    using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        IntPtr dc = g.GetHdc();
+                        PrintWindow(h, dc, 2 /*PW_RENDERFULLCONTENT*/);
+                        g.ReleaseHdc(dc);
+                    }
+                    bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
                 }
-                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                Line($"     실제 앱 창 {w}x{hh} 찍음 → {Path.GetFileName(path)}");
             }
-            Line($"     실제 앱 창 {w}x{hh} 찍음 → {Path.GetFileName(path)}");
+            catch (Exception ex)
+            {
+                Line("     (앱 창 그림 실패: " + ex.Message + ")");
+            }
         }
 
+        /// <summary>
+        /// 진단용 그림(겹친 창인 알림도 찍히게 CAPTUREBLT). .NET 4.8의 CopyFromScreen은 SourceCopy|CaptureBlt 조합을
+        /// 열거형 검사에서 거절해(실제 화면 시험에서 확인) BitBlt을 직접 부른다. 실패해도 시험을 멈추지 않는다.
+        /// </summary>
         private static void CaptureScreenAroundCursor(string path)
         {
-            new Win32InputSink().TryGetCursor(out int x, out int y);
-            var area = new System.Drawing.Rectangle(x - 60, y - 60, 560, 200);
-            using (var bmp = new System.Drawing.Bitmap(area.Width, area.Height))
+            try
             {
-                using (var g = System.Drawing.Graphics.FromImage(bmp))
-                    g.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size,
-                        System.Drawing.CopyPixelOperation.SourceCopy | System.Drawing.CopyPixelOperation.CaptureBlt); // 겹친 창(알림)도 찍는다
-                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                new Win32InputSink().TryGetCursor(out int x, out int y);
+                const int w = 560, hh = 200;
+                bool blitted;
+                // 알파 채널이 있는 비트맵에 GDI로 그리면 알파가 0으로 남아 투명한 그림이 될 수 있어 24비트로 만든다.
+                using (var bmp = new System.Drawing.Bitmap(w, hh, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    {
+                        IntPtr dst = g.GetHdc();
+                        IntPtr src = GetDC(IntPtr.Zero);
+                        try { blitted = BitBlt(dst, 0, 0, w, hh, src, x - 60, y - 60, 0x00CC0020 /*SRCCOPY*/ | 0x40000000 /*CAPTUREBLT*/); }
+                        finally
+                        {
+                            ReleaseDC(IntPtr.Zero, src);
+                            g.ReleaseHdc(dst);
+                        }
+                    }
+                    if (blitted) bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                Line(blitted ? $"     커서 둘레 화면 찍음 → {Path.GetFileName(path)}" : "     (커서 둘레 그림 실패: BitBlt 거절)");
             }
-            Line($"     커서 둘레 화면 찍음 → {Path.GetFileName(path)}");
+            catch (Exception ex)
+            {
+                Line("     (커서 둘레 그림 실패: " + ex.Message + ")");
+            }
         }
+
+        [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+        [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr h);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr h, IntPtr dc);
 
         /// <summary>이 시험 프로세스가 끝나면(강제 종료 포함) 넣어 둔 프로세스도 함께 끝나게 하는 작업 개체.</summary>
         private sealed class KillOnCloseJob : IDisposable

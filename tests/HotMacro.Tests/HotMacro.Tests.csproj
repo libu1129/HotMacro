@@ -16,6 +16,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HotMacro\HotMacro.csproj" />
     <Reference Include="PresentationFramework.Aero2" />
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
   </ItemGroup>
 
 </Project>
