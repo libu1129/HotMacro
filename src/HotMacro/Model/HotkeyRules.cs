@@ -10,6 +10,8 @@ namespace HotMacro.Model
             if (KeyNames.IsModifierVk(k.Vk)) return "Ctrl·Alt·Shift만으로는 단축키를 만들 수 없습니다. 다른 키와 함께 누르세요.";
             if (k.Vk == 0x7B) return "F12는 윈도우가 디버거용으로 남겨 둔 키라 단축키로 쓸 수 없습니다.";
             if (k.Has(KeyMods.Win)) return "Win 키 조합은 윈도우가 쓰는 것이 많아 고를 수 없습니다.";
+            // 단축키 칸이 키를 받는 중에 창을 닫으려고 누르면 그대로 단축키가 되어, 모든 프로그램에서 Alt+F4가 창을 닫지 못하게 된다.
+            if (k.Vk == 0x73 && k.Mods == KeyMods.Alt) return "Alt+F4는 창 닫기 키라 단축키로 쓸 수 없습니다.";
             if (IsTypingKey(k.Vk) && !k.Has(KeyMods.Ctrl) && !k.Has(KeyMods.Alt))
                 return KeyNames.Display(k.Vk) + " 키는 글자 입력·편집에 쓰여서 단독(또는 Shift와)으로는 단축키로 쓸 수 없습니다. Ctrl이나 Alt와 함께 누르세요.";
             return null;

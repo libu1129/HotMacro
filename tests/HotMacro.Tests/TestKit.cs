@@ -108,6 +108,7 @@ namespace HotMacro.Tests
         public Func<bool> ModifiersDown = () => false;
         public Func<int, int, bool> OnScreen = (x, y) => true;
         public int FailOnSendNumber = -1; // n번째 Send에서 실패(1부터)
+        public Exception ThrowOnSend; // 있으면 Send가 이 예외를 던짐(예상하지 못한 오류 흉내)
         public int SendDelayMs;           // 보내는 데 걸리는 척하는 시간(겹침 시험용)
         public int MaxConcurrentSends;
 
@@ -136,6 +137,7 @@ namespace HotMacro.Tests
                 {
                     if (FailOnSendNumber > 0 && Sent.Count + 1 == FailOnSendNumber)
                         throw new InputException("가짜 실패", 5);
+                    if (ThrowOnSend != null) throw ThrowOnSend;
                     Sent.Add((Clock.Elapsed.TotalMilliseconds, batch));
                     foreach (var a in batch.Actions)
                         if (a.Kind == InputActionKind.MoveTo) { CursorX = a.A; CursorY = a.B; }

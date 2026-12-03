@@ -33,6 +33,8 @@ namespace HotMacro.Services
 
         /// <summary>알릴 일(시작·멈춤·오류). (매크로, 글, 좋은 소식인가)</summary>
         public event Action<Macro, string, bool> Notify;
+        /// <summary>실행 스레드에서 예상하지 못한 예외가 났다(오류 기록에 남길 것, UI 스레드에서 부름).</summary>
+        public event Action<Exception> UnexpectedError;
 
         /// <summary>실행 중인 매크로 수가 바뀌었다.</summary>
         public event Action ActiveChanged;
@@ -144,7 +146,10 @@ namespace HotMacro.Services
             {
                 case RunEnd.Completed: text = $"다 했습니다 · {done}"; break;
                 case RunEnd.Stopped: text = $"멈춤 · {done}"; break;
-                default: text = $"오류로 멈춤 · {run.ErrorMessage}"; good = false; break;
+                default:
+                    text = $"오류로 멈춤 · {run.ErrorMessage}" + (run.UnexpectedError != null ? " (자세한 내용은 설정 폴더의 error.log)" : "");
+                    good = false;
+                    break;
             }
             if (run.SkippedOwnWindow > 0)
                 text += $" · HotMacro 창 위라서 {run.SkippedOwnWindow:N0}번 건너뜀";
@@ -158,7 +163,11 @@ namespace HotMacro.Services
                 _poll.Stop();
                 SetTimerResolution(false);
             }
+
             ActiveChanged?.Invoke();
+
+            // 기록은 맨 끝에: 처리기가 던져도 위의 상태·결과 글·폴링 정리·알림은 이미 끝났다.
+            if (run.UnexpectedError != null) UnexpectedError?.Invoke(run.UnexpectedError);
         }
 
         private void UpdateProgress()

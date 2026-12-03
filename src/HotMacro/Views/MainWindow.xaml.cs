@@ -85,6 +85,7 @@ namespace HotMacro.Views
             using (var w = new PreciseWaiter()) highRes = w.IsHighResolution;
             _runs = new RunController(() => new Win32InputSink(), Dispatcher, needTimerResolution: !highRes);
             _runs.Notify += OnRunNotify;
+            _runs.UnexpectedError += ex => SystemTweaks.LogError(_store.FolderPath, ex);
             _runs.ActiveChanged += UpdateRunningIndicators;
 
             try

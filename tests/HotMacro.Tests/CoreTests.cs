@@ -81,6 +81,7 @@ namespace HotMacro.Tests
             T.Run("시작·멈춤 관리: 단축키로 켜고 다시 눌러 멈추면 쉼 상태로", ControllerToggle);
             T.Run("시작·멈춤 관리: 창 버튼 카운트다운 중 멈추면 시작하지 않음", ControllerCountdownStop);
             T.Run("시작·멈춤 관리: 화면 밖 건너뜀이 결과 글에 남음", ControllerOffScreenResult);
+            T.Run("시작·멈춤 관리: 예상하지 못한 오류는 예외째 넘겨 기록하게 함(입력 실패는 아님)", ControllerUnexpectedError);
 
             Console.WriteLine("[윈도우 경계]");
             T.Run("정규화 좌표 변환이 같은 픽셀로 돌아옴", AbsoluteMapping);
@@ -125,6 +126,9 @@ namespace HotMacro.Tests
             T.True(HotkeyRules.Check(new KeyCombo(KeyMods.None, 0x7B)) != null, "F12는 안 됨");
             T.True(HotkeyRules.Check(new KeyCombo(KeyMods.Ctrl, 0x7B)) != null, "Ctrl+F12도 안 됨");
             T.True(HotkeyRules.Check(new KeyCombo(KeyMods.Win, 0x75)) != null, "Win 조합은 안 됨");
+            T.True(HotkeyRules.Check(new KeyCombo(KeyMods.Alt, 0x73)) != null, "Alt+F4는 안 됨(창 닫기)");
+            T.True(HotkeyRules.Check(new KeyCombo(KeyMods.Alt | KeyMods.Shift, 0x73)) == null, "Alt+Shift+F4는 됨");
+            T.True(HotkeyRules.Check(new KeyCombo(KeyMods.Ctrl, 0x73)) == null, "Ctrl+F4는 됨");
             T.True(HotkeyRules.Check(new KeyCombo(KeyMods.None, 0x41)) != null, "A 단독은 안 됨");
             T.True(HotkeyRules.Check(new KeyCombo(KeyMods.Shift, 0x41)) != null, "Shift+A는 안 됨");
             T.True(HotkeyRules.Check(new KeyCombo(KeyMods.None, 0x20)) != null, "Space 단독은 안 됨");
@@ -337,6 +341,13 @@ namespace HotMacro.Tests
             T.Throws<FormatException>(() => SettingsSerializer.FromJson("[1,2]"), "배열은 거절");
         }
 
+        /// <summary>시험 폴더를 지우고, 비었으면 시험 전용 위 폴더(%TEMP%\HotMacroTests)도 지운다. 다른 시험이 쓰는 중이면 그대로 둔다.</summary>
+        private static void DeleteTestDir(string dir)
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+            try { Directory.Delete(Path.GetDirectoryName(dir)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
         private static void SettingsStoreFiles()
         {
             string dir = Path.Combine(Path.GetTempPath(), "HotMacroTests", Guid.NewGuid().ToString("N"));
@@ -385,12 +396,7 @@ namespace HotMacro.Tests
                 T.True(p.IsPortable && p.FilePath.StartsWith(portableDir), "exe 옆 파일이면 휴대 모드");
                 T.Eq(0, p.Load(out notice).Macros.Count, "빈 객체 설정은 매크로 0개");
             }
-            finally
-            {
-                try { Directory.Delete(dir, true); } catch (IOException) { }
-                // 비었으면 시험 전용 위 폴더(%TEMP%\HotMacroTests)도 지운다. 다른 시험이 쓰는 중이면 그대로 둔다.
-                try { Directory.Delete(Path.GetDirectoryName(dir)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            }
+            finally { DeleteTestDir(dir); }
         }
 
         private static void SettingsNewerVersion()
@@ -406,12 +412,7 @@ namespace HotMacro.Tests
                 T.Eq("새 판", s.Macros[0].Name, "읽을 수 있는 값은 읽음");
                 T.Eq(1, Directory.GetFiles(dir, "settings.newer-*.json").Length, "원본 보관");
             }
-            finally
-            {
-                try { Directory.Delete(dir, true); } catch (IOException) { }
-                // 비었으면 시험 전용 위 폴더(%TEMP%\HotMacroTests)도 지운다. 다른 시험이 쓰는 중이면 그대로 둔다.
-                try { Directory.Delete(Path.GetDirectoryName(dir)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            }
+            finally { DeleteTestDir(dir); }
         }
 
         // ---------------- 실행기 ----------------
@@ -580,10 +581,7 @@ namespace HotMacro.Tests
                 store.Load(out string notice3);
                 T.True(notice3 == null, "빠진 값·null은 문제 아님: " + notice3);
             }
-            finally
-            {
-                try { Directory.Delete(dir, true); } catch (IOException) { }
-            }
+            finally { DeleteTestDir(dir); }
         }
 
         private static AppSettings SettingsFor()
@@ -708,10 +706,7 @@ namespace HotMacro.Tests
                     T.True(!store3.ProtectingOriginal && notice3 != null && notice3.Contains("남겼습니다"), "옛 사본이 잠겨도 새 사본: " + notice3);
                 }
             }
-            finally
-            {
-                try { Directory.Delete(dir, true); } catch (IOException) { }
-            }
+            finally { DeleteTestDir(dir); }
         }
 
         private static void SingleInstanceHandshake()
@@ -936,6 +931,29 @@ namespace HotMacro.Tests
             PumpUntil(() => false, 1300); // 카운트다운이 끝났을 시각을 지나도
             T.Eq(RunState.Idle, m.State, "시작하지 않음");
             T.Eq("", sink.All(), "보낸 것 없음");
+        }
+
+        private static void ControllerUnexpectedError()
+        {
+            var boom = new InvalidOperationException("시험 폭탄");
+            var sink = new FakeSink { ThrowOnSend = boom };
+            var rc = new RunController(() => sink, Dispatcher.CurrentDispatcher, false);
+            var logged = new List<Exception>();
+            rc.UnexpectedError += ex => logged.Add(ex);
+            var m = OneStep(new MacroStep(), 5, RepeatMode.Count, 2);
+            rc.ToggleFromHotkey(m);
+            PumpUntil(() => m.State == RunState.Idle, 3000);
+            T.True(logged.Count == 1 && ReferenceEquals(logged[0], boom), "예외째 한 번 넘김");
+            T.True(m.LastResult != null && m.LastResult.Contains("error.log"), "결과 글이 기록 위치를 알림: " + m.LastResult);
+
+            var sink2 = new FakeSink { FailOnSendNumber = 1 };
+            var rc2 = new RunController(() => sink2, Dispatcher.CurrentDispatcher, false);
+            var logged2 = new List<Exception>();
+            rc2.UnexpectedError += ex => logged2.Add(ex);
+            var m2 = OneStep(new MacroStep(), 5, RepeatMode.Count, 2);
+            rc2.ToggleFromHotkey(m2);
+            PumpUntil(() => m2.State == RunState.Idle, 3000);
+            T.Eq(0, logged2.Count, "입력 실패(화면 잠김 등)는 기록하지 않음");
         }
 
         private static void ControllerOffScreenResult()

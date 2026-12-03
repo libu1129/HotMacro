@@ -56,6 +56,8 @@ namespace HotMacro.Engine
         public int SkippedOffScreen => Volatile.Read(ref _skippedOffScreen);
         public RunEnd EndReason { get; private set; }
         public string ErrorMessage { get; private set; }
+        /// <summary>예상하지 못한 예외(입력 실패·멈춤이 아닌 것). 오류 기록에 남길 것.</summary>
+        public Exception UnexpectedError { get; private set; }
         public bool IsFinished => _done.IsSet;
 
         public void Start()
@@ -137,6 +139,7 @@ namespace HotMacro.Engine
             catch (Exception ex)
             {
                 EndReason = RunEnd.Error;
+                UnexpectedError = ex;
                 ErrorMessage = "예상하지 못한 오류: " + ex.Message;
             }
             finally
