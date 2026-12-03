@@ -18,7 +18,7 @@
     <Prefer32Bit>false</Prefer32Bit>
     <!-- 디버그 정보를 exe 안에 넣어 파일 하나로 두면서도 오류 기록에 줄 번호가 남게 한다 -->
     <DebugType>embedded</DebugType>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>HotMacro</Product>
     <AssemblyTitle>HotMacro - 단축키 매크로</AssemblyTitle>
     <Description>단축키로 켜고 끄는 마우스·키보드 매크로</Description>

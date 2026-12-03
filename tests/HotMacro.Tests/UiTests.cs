@@ -55,6 +55,7 @@ namespace HotMacro.Tests
                 ("5-running", vm => Select(vm, 0, 0), 1060, 690),
                 ("6-recording", vm => { Select(vm, 1, 0); vm.IsRecording = true; }, 1060, 690),
                 ("7-min-size-move", vm => Select(vm, 3, 1), 900, 520),
+                ("7c-min-size-undo", vm => { Select(vm, 1, 1); vm.DeleteStep(); }, 900, 520),
                 ("8-empty", vm => { vm.Settings.Macros.Clear(); vm.SelectedMacro = null; }, 1060, 690),
                 // 1366x768 125% 배율 노트북의 작업 영역(약 1093x576)
                 ("7b-small-laptop", vm => Select(vm, 1, 0), 1093, 576),
@@ -84,6 +85,32 @@ namespace HotMacro.Tests
                     CheckRadioGroups(view);
                 });
             }
+
+            T.Run("지운 동작 되돌리기: 원래 자리로, 다른 매크로를 고르면 버림", () =>
+            {
+                var vm = new MainViewModel(SampleSettings(), new NullHost());
+                Select(vm, 1, 1);
+                var m = vm.SelectedMacro;
+                int before = m.Steps.Count;
+                var victim = m.Steps[1];
+                T.True(!vm.CanUndoDelete, "처음에는 되돌릴 것이 없음");
+                vm.DeleteStep();
+                T.Eq(before - 1, m.Steps.Count, "지움");
+                T.True(vm.CanUndoDelete, "지운 뒤 되돌리기 가능");
+                vm.UndoDeleteStep();
+                T.Eq(before, m.Steps.Count, "되살림");
+                T.True(ReferenceEquals(m.Steps[1], victim) && ReferenceEquals(vm.SelectedStep, victim), "원래 자리에 같은 동작, 골라 둠");
+                T.True(!vm.CanUndoDelete, "한 번 되살리면 끝");
+                T.Eq(2, victim.Number, "번호도 원래대로");
+                vm.DeleteStep();
+                vm.AddStep(StepKind.Click);
+                T.True(!vm.CanUndoDelete, "지운 뒤 동작을 더하면 원래 자리가 흔들리므로 버림");
+                vm.DeleteStep();
+                Select(vm, 0, 0);
+                T.True(!vm.CanUndoDelete, "다른 매크로를 고르면 버림");
+                Select(vm, 1, 0);
+                T.True(!vm.CanUndoDelete, "돌아와도 되살리지 않음");
+            });
 
             T.Run("간격 칸: Tab으로 단위 셋에 모두 닿고 방향키로는 단위가 안 바뀜", () =>
             {

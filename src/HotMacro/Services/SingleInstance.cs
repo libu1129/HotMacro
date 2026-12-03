@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using HotMacro.Native;
 
 namespace HotMacro.Services
 {
@@ -10,16 +11,20 @@ namespace HotMacro.Services
     {
         private const string MutexName = @"Local\HotMacro.SingleInstance";
         private const string EventName = @"Local\HotMacro.Activate";
+        private const string ActivatedName = @"Local\HotMacro.Activated";
+        private const int AckWaitMs = 2000;
 
         private readonly Mutex _mutex;
         private readonly EventWaitHandle _activate;
+        private readonly EventWaitHandle _activated; // 앞 실행이 창을 앞으로 가져온 뒤 켠다
         private RegisteredWaitHandle _registration;
         private bool _owned;
 
-        private SingleInstance(Mutex mutex, EventWaitHandle activate, bool owned)
+        private SingleInstance(Mutex mutex, EventWaitHandle activate, EventWaitHandle activated, bool owned)
         {
             _mutex = mutex;
             _activate = activate;
+            _activated = activated;
             _owned = owned;
         }
 
@@ -39,7 +44,7 @@ namespace HotMacro.Services
             catch (UnauthorizedAccessException)
             {
                 // 관리자 권한으로 돌고 있는 앞 실행의 뮤텍스는 열 수 없다: 이미 실행 중으로 본다.
-                return new SingleInstance(null, null, false);
+                return new SingleInstance(null, null, null, false);
             }
 
             bool owned;
@@ -52,26 +57,50 @@ namespace HotMacro.Services
                 owned = true; // 앞 실행이 비정상으로 끝났다.
             }
 
-            EventWaitHandle activate = null;
+            return new SingleInstance(mutex, OpenEvent(EventName), OpenEvent(ActivatedName), owned);
+        }
+
+        private static EventWaitHandle OpenEvent(string name)
+        {
             try
             {
-                activate = new EventWaitHandle(false, EventResetMode.AutoReset, EventName);
+                return new EventWaitHandle(false, EventResetMode.AutoReset, name);
             }
             catch (UnauthorizedAccessException)
             {
+                return null; // 관리자 권한으로 돈 앞 실행이 만든 것
             }
             catch (WaitHandleCannotBeOpenedException)
             {
+                return null;
             }
-            return new SingleInstance(mutex, activate, owned);
         }
 
-        /// <summary>앞 실행에게 창을 보이라고 알린다. 알릴 수 없으면 false.</summary>
+        /// <summary>
+        /// 앞 실행에게 창을 보이라고 알린다. 알릴 수 없으면 false.
+        /// 윈도우는 뒤에 있던 프로그램이 스스로 앞 창이 되는 것을 막으므로, 탐색기 등에서 막 실행돼 앞 창을 정할 수 있는
+        /// 이 두 번째 실행이 먼저 그 권한을 넘긴다(AllowSetForegroundWindow, 실패해도 알리기는 한다).
+        /// </summary>
         public bool SignalFirstInstance()
         {
             if (_activate == null) return false;
-            try { return _activate.Set(); }
+            NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
+            try { _activated?.Reset(); } catch (ObjectDisposedException) { }
+            bool ok;
+            try { ok = _activate.Set(); }
             catch (Exception) { return false; }
+            // 넘긴 권한이 이 실행이 끝난 뒤에도 남는지는 문서에 없으므로, 앞 실행이 창을 앞으로 가져올 때까지(길어도 2초) 살아 있는다.
+            if (ok && _activated != null)
+            {
+                try { _activated.WaitOne(AckWaitMs); } catch (AbandonedMutexException) { } catch (ObjectDisposedException) { }
+            }
+            return ok;
+        }
+
+        /// <summary>앞 실행 쪽: 창을 앞으로 가져왔다고 기다리는 두 번째 실행에게 알린다.</summary>
+        public void AcknowledgeActivation()
+        {
+            try { _activated?.Set(); } catch (ObjectDisposedException) { }
         }
 
         /// <summary>다른 실행이 깨우면 onActivate를 (스레드 풀에서) 부른다.</summary>
@@ -98,6 +127,7 @@ namespace HotMacro.Services
             Release();
             _mutex?.Dispose();
             _activate?.Dispose();
+            _activated?.Dispose();
         }
     }
 }

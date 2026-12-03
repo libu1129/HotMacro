@@ -2,6 +2,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using HotMacro.Model;
 using HotMacro.Views.Controls;
 
@@ -13,6 +14,31 @@ namespace HotMacro.Views
         public MainView()
         {
             InitializeComponent();
+            KeyDown += OnViewKeyDown;
+        }
+
+        /// <summary>Ctrl+Z: 동작 목록이나 그 아래 단추에 포커스가 있을 때만 방금 지운 동작을 되살린다.</summary>
+        private void OnViewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Z || Keyboard.Modifiers != ModifierKeys.Control) return;
+            if (!(StepList.IsKeyboardFocusWithin || StepTools.IsKeyboardFocusWithin)) return;
+            if (Vm?.CanUndoDelete != true) return;
+            UndoAndFocus();
+            e.Handled = true;
+        }
+
+        /// <summary>되살린 뒤 포커스를 그 동작으로 옮긴다(눌렀던 되돌리기 단추가 사라지므로).</summary>
+        private void UndoAndFocus()
+        {
+            Vm.UndoDeleteStep();
+            var step = Vm.SelectedStep;
+            if (step == null) return;
+            StepList.ScrollIntoView(step);
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (StepList.ItemContainerGenerator.ContainerFromItem(step) is ListBoxItem item) item.Focus();
+                else StepList.Focus();
+            }), DispatcherPriority.Loaded);
         }
 
         /// <summary>단축키 고르기 칸이 열리거나 닫혔다(창이 전역 단축키를 풀고 다시 건다).</summary>
@@ -73,6 +99,10 @@ namespace HotMacro.Views
         private void OnStepDown(object sender, RoutedEventArgs e) => Vm?.MoveStep(1);
         private void OnDuplicateStep(object sender, RoutedEventArgs e) => Vm?.DuplicateStep();
         private void OnDeleteStep(object sender, RoutedEventArgs e) => Vm?.DeleteStep();
+        private void OnUndoDeleteStep(object sender, RoutedEventArgs e)
+        {
+            if (Vm?.CanUndoDelete == true) UndoAndFocus();
+        }
         private void OnPickPoint(object sender, RoutedEventArgs e) => Vm?.PickPointForSelectedStep();
 
         private void OnStepListKeyDown(object sender, KeyEventArgs e)

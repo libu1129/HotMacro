@@ -305,11 +305,14 @@
 
                             <!-- 동작 목록 -->
                             <DockPanel Grid.Column="0">
-                                <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                                <StackPanel x:Name="StepTools" DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
                                     <Button Style="{StaticResource SmallButton}" Content="▲" Click="OnStepUp" Margin="0,0,4,0" ToolTip="위로" IsEnabled="{Binding HasStep}" AutomationProperties.Name="동작을 위로" />
                                     <Button Style="{StaticResource SmallButton}" Content="▼" Click="OnStepDown" Margin="0,0,4,0" ToolTip="아래로" IsEnabled="{Binding HasStep}" AutomationProperties.Name="동작을 아래로" />
                                     <Button Style="{StaticResource SmallButton}" Content="복제" Click="OnDuplicateStep" Margin="0,0,4,0" IsEnabled="{Binding HasStep}" />
                                     <Button Style="{StaticResource SmallButton}" Content="지우기" Click="OnDeleteStep" IsEnabled="{Binding HasStep}" ToolTip="Delete 키로도 지웁니다" />
+                                    <Button Style="{StaticResource SmallButton}" Content="되돌리기" Click="OnUndoDeleteStep" Margin="4,0,0,0"
+                                            Visibility="{Binding CanUndoDelete, Converter={StaticResource BoolVis}}"
+                                            ToolTip="방금 지운 동작 하나를 원래 자리에 되살립니다 (Ctrl+Z)" AutomationProperties.Name="지운 동작 되돌리기" />
                                 </StackPanel>
                                 <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
                                     <Grid>

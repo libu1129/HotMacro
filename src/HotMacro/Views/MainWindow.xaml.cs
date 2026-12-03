@@ -87,7 +87,11 @@ namespace HotMacro.Views
             RefreshHotkeys();
             UpdateRunningIndicators();
             SystemEvents.SessionSwitch += OnSessionSwitch;
-            _single?.ListenForActivation(() => Dispatcher.BeginInvoke(new Action(ShowFromTray)));
+            _single?.ListenForActivation(() => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                ShowFromTray();
+                _single?.AcknowledgeActivation(); // 두 번째 실행은 이 알림까지 앞 창 권한을 쥐고 기다린다
+            })));
         }
 
         private void PlacementChanged()

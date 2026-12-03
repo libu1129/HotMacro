@@ -31,6 +31,7 @@ namespace HotMacro.Tests
             T.Run("설정: 없는 값은 기본값, 모르는 값은 무시", SettingsDefaults);
             T.Run("설정 파일: 저장·.bak·깨진 파일 복구", SettingsStoreFiles);
             T.Run("설정 파일: 더 새 판이 만든 파일은 원본을 남김", SettingsNewerVersion);
+            T.Run("한 번만 실행: 두 번째 실행은 앞 실행이 창을 불러왔다는 알림을 받고 끝남", SingleInstanceHandshake);
 
             Console.WriteLine("[실행기(가짜 입력)]");
             T.Run("왼쪽 클릭 5번·10ms 간격", RunClickCount);
@@ -42,6 +43,7 @@ namespace HotMacro.Tests
             T.Run("누르고 있는 중 멈추면 떼고 끝남", RunHoldCancel);
             T.Run("자기 창 위 클릭·키는 건너뜀", RunOwnWindowSkip);
             T.Run("입력 실패면 오류로 멈춤", RunSendError);
+            T.Run("일부만 들어갔으면 들어간 것 중 아직 눌린 것만 뗌(글자 포함)", PartialSendRelease);
             T.Run("동작이 없으면 오류", RunEmpty);
             T.Run("수식키를 뗄 때까지 기다림", RunWaitModifiers);
             T.Run("단계별 기다림", RunPerStepDelay);
@@ -515,6 +517,52 @@ namespace HotMacro.Tests
             T.Eq(RunEnd.Error, run.EndReason, "오류로 끝남");
             T.Eq("가짜 실패", run.ErrorMessage, "까닭");
             T.Eq(2, sink.Sent.Count, "두 번 보내고 멈춤");
+        }
+
+        private static void SingleInstanceHandshake()
+        {
+            using (var first = SingleInstance.Acquire(0))
+            {
+                T.True(first.IsFirst, "첫 실행");
+                int woke = 0;
+                first.ListenForActivation(() => { Interlocked.Increment(ref woke); first.AcknowledgeActivation(); });
+                // 뮤텍스는 같은 스레드에서 다시 잡히므로 두 번째 실행은 다른 스레드에서 흉내 낸다
+                bool signaled = false, isFirst = true;
+                long ms = 0;
+                var t = new Thread(() =>
+                {
+                    using (var second = SingleInstance.Acquire(0))
+                    {
+                        isFirst = second.IsFirst;
+                        var sw = Stopwatch.StartNew();
+                        signaled = second.SignalFirstInstance();
+                        ms = sw.ElapsedMilliseconds;
+                    }
+                });
+                t.Start();
+                T.True(t.Join(5000), "두 번째 실행이 끝남");
+                T.True(!isFirst, "두 번째는 첫 실행이 아님");
+                T.True(signaled && Volatile.Read(ref woke) == 1, "앞 실행을 깨움");
+                T.True(ms < 1500, $"알림을 받아 곧 끝남({ms}ms, 알림이 없으면 2초 기다림)");
+            }
+        }
+
+        private static void PartialSendRelease()
+        {
+            string Ups(InputBatch b, int sent) => Win32InputSink.StillPressed(b, sent).ToString();
+            var combo = new InputBatch().KeyDown(0x11).KeyDown(0x43).KeyUp(0x43).KeyUp(0x11); // Ctrl+C
+            T.Eq("ku(0x11)", Ups(combo, 1), "Ctrl만 들어감");
+            T.Eq("ku(0x43) ku(0x11)", Ups(combo, 2), "C까지 들어감: 나중에 누른 것부터");
+            T.Eq("ku(0x11)", Ups(combo, 3), "C는 이미 뗌");
+            T.Eq("", Ups(combo, 4), "모두 들어감");
+            T.Eq("", Ups(combo, 0), "아무것도 안 들어감: 들어가지 않은 뒷부분은 떼지 않음");
+            var click = new InputBatch().MoveTo(10, 20).ButtonDown(ClickButton.Left).ButtonUp(ClickButton.Left).MoveTo(1, 2);
+            T.Eq("up(Left)", Ups(click, 2), "누른 채 끊긴 클릭");
+            T.Eq("", Ups(click, 3), "뗀 뒤 끊김");
+            var text = new InputBatch().Char('가').Char('나');
+            T.Eq("char(가)", Ups(text, 1), "글자 누름만 들어감");
+            T.Eq("char(나)", Ups(text, 3), "둘째 글자 누름까지");
+            T.True(Win32InputSink.StillPressed(text, 1).Actions[0].B == 1, "글자는 뗌(B=1)으로 보낸다");
         }
 
         private static void RunEmpty()

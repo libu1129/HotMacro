@@ -865,7 +865,9 @@ namespace HotMacro.Tests
             var area = new System.Drawing.Rectangle(x - 60, y - 60, 560, 200);
             using (var bmp = new System.Drawing.Bitmap(area.Width, area.Height))
             {
-                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size);
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    g.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size,
+                        System.Drawing.CopyPixelOperation.SourceCopy | System.Drawing.CopyPixelOperation.CaptureBlt); // 겹친 창(알림)도 찍는다
                 bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             }
             Line($"     커서 둘레 화면 찍음 → {Path.GetFileName(path)}");

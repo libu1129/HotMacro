@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Linq;
 using HotMacro.Model;
 
@@ -58,6 +59,7 @@ namespace HotMacro.Views
             {
                 if (_selectedMacro == value) return;
                 if (_isRecording) IsRecording = false;
+                if (_undoStep != null) SetUndo(null, null, 0); // 다른 매크로로 옮기면 되돌리기는 버린다
                 _selectedMacro = value;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasSelection));
@@ -86,6 +88,27 @@ namespace HotMacro.Views
         }
 
         public bool HasStep => _selectedStep != null;
+
+        // 바로 전에 지운 동작 하나(되돌리기용)
+        private Macro _undoMacro;
+        private MacroStep _undoStep;
+        private int _undoIndex;
+
+        /// <summary>지금 고른 매크로에서 바로 전에 지운 동작을 되살릴 수 있다.</summary>
+        public bool CanUndoDelete => _undoStep != null && _undoMacro == _selectedMacro && Settings.Macros.Contains(_undoMacro);
+
+        private void SetUndo(Macro m, MacroStep s, int index)
+        {
+            if (_undoMacro != null) _undoMacro.Steps.CollectionChanged -= OnUndoStepsChanged;
+            _undoMacro = m;
+            _undoStep = s;
+            _undoIndex = index;
+            if (_undoMacro != null) _undoMacro.Steps.CollectionChanged += OnUndoStepsChanged;
+            OnPropertyChanged(nameof(CanUndoDelete));
+        }
+
+        // 지운 뒤 같은 매크로에 동작을 더하거나 옮기거나 또 지우면 '원래 자리'가 흔들리므로 되돌리기를 버린다.
+        private void OnUndoStepsChanged(object sender, NotifyCollectionChangedEventArgs e) => SetUndo(null, null, 0);
 
         /// <summary>창 아래 상태 줄의 글.</summary>
         public string StatusMessage { get => _statusMessage; set => Set(ref _statusMessage, value); }
@@ -233,6 +256,21 @@ namespace HotMacro.Views
             int i = m.Steps.IndexOf(s);
             m.Steps.Remove(s);
             SelectedStep = m.Steps.Count == 0 ? null : m.Steps[Math.Min(i, m.Steps.Count - 1)];
+            SetUndo(m, s, i);
+            StatusMessage = "동작을 지웠습니다 · 방금 지운 하나는 '되돌리기'(Ctrl+Z)로 살릴 수 있습니다.";
+        }
+
+        /// <summary>바로 전에 지운 동작 하나를 원래 자리에 되살린다(그 사이 같은 매크로의 동작 목록이 바뀌었으면 못 함).</summary>
+        public void UndoDeleteStep()
+        {
+            if (!CanUndoDelete) return;
+            var m = _undoMacro;
+            var s = _undoStep;
+            int at = Math.Min(Math.Max(0, _undoIndex), m.Steps.Count);
+            SetUndo(null, null, 0);
+            m.Steps.Insert(at, s);
+            SelectedStep = s;
+            StatusMessage = "지운 동작을 되살렸습니다.";
         }
 
         public void MoveStep(int delta)

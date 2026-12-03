@@ -127,6 +127,12 @@ namespace HotMacro.Native
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        /// <summary>모든 프로그램이 한 번 앞 창을 정할 수 있게 한다(AllowSetForegroundWindow의 ASFW_ANY).</summary>
+        public const int ASFW_ANY = -1;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool AllowSetForegroundWindow(int processId);
+
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);

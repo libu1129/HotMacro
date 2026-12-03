@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using HotMacro.Model;
@@ -44,20 +45,60 @@ namespace HotMacro.Engine
             if (sent != inputs.Length)
             {
                 int err = Marshal.GetLastWin32Error();
-                if (sent > 0) ReleasePressed(batch, swap);
+                if (sent > 0) ReleasePressed(StillPressed(batch, (int)sent), swap);
                 throw new InputException(DescribeError(err), err);
             }
         }
 
-        /// <summary>묶음이 일부만 들어갔을 때 그 묶음에서 누른 키·버튼을 떼어 본다(눌린 채 남지 않게). 실패는 무시한다.</summary>
-        private static void ReleasePressed(InputBatch batch, bool swap)
+        /// <summary>
+        /// 묶음 가운데 실제로 들어간 앞 sent개에서 누르고 아직 떼지 않은 키·버튼·글자를 뗄 묶음(나중에 누른 것부터).
+        /// 들어가지 않은 뒷부분과 이미 뗀 것은 건드리지 않는다(사용자가 실제로 누르고 있는 키를 풀지 않게).
+        /// </summary>
+        internal static InputBatch StillPressed(InputBatch batch, int sent)
         {
-            var ups = new InputBatch();
-            foreach (var a in batch.Actions)
+            var down = new List<InputAction>();
+            int n = Math.Min(Math.Max(0, sent), batch.Count);
+            for (int i = 0; i < n; i++)
             {
-                if (a.Kind == InputActionKind.KeyDown) ups.KeyUp(a.A);
-                else if (a.Kind == InputActionKind.ButtonDown) ups.ButtonUp((ClickButton)a.A);
+                var a = batch.Actions[i];
+                switch (a.Kind)
+                {
+                    case InputActionKind.KeyDown:
+                    case InputActionKind.ButtonDown:
+                        down.Add(a);
+                        break;
+                    case InputActionKind.KeyUp:
+                        RemoveLast(down, InputActionKind.KeyDown, a.A);
+                        break;
+                    case InputActionKind.ButtonUp:
+                        RemoveLast(down, InputActionKind.ButtonDown, a.A);
+                        break;
+                    case InputActionKind.Char:
+                        if (a.B == 0) down.Add(a);
+                        else RemoveLast(down, InputActionKind.Char, a.A);
+                        break;
+                }
             }
+            var ups = new InputBatch();
+            for (int i = down.Count - 1; i >= 0; i--)
+            {
+                var d = down[i];
+                if (d.Kind == InputActionKind.KeyDown) ups.KeyUp(d.A);
+                else if (d.Kind == InputActionKind.ButtonDown) ups.ButtonUp((ClickButton)d.A);
+                else ups.Actions.Add(new InputAction(InputActionKind.Char, d.A, 1));
+            }
+            return ups;
+        }
+
+        private static void RemoveLast(List<InputAction> down, InputActionKind kind, int a)
+        {
+            for (int i = down.Count - 1; i >= 0; i--)
+                if (down[i].Kind == kind && down[i].A == a) { down.RemoveAt(i); return; }
+        }
+
+        /// <summary>떼기 묶음을 보내 본다(눌린 채 남지 않게). 실패는 무시한다.</summary>
+        private static void ReleasePressed(InputBatch ups, bool swap)
+        {
             if (ups.Count == 0) return;
             var inputs = new INPUT[ups.Count];
             for (int i = 0; i < ups.Count; i++) inputs[i] = Convert(ups.Actions[i], swap);
