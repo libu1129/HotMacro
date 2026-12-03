@@ -135,6 +135,9 @@ namespace HotMacro.Views
 
         protected override void OnClosing(CancelEventArgs e)
         {
+            // 숫자 칸에 쳐 놓고 Enter·Tab을 안 누른 값은 포커스를 잃을 때 반영되는데, 창을 X로 닫으면 그 알림이
+            // 오지 않고 끝난다(.NET 4.8 WPF 실험). 포커스를 비워 지금 반영시킨 뒤 저장한다.
+            System.Windows.Input.Keyboard.ClearFocus();
             _exiting = true;
             SavePlacement();
             base.OnClosing(e);

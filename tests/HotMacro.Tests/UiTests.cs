@@ -160,6 +160,39 @@ namespace HotMacro.Tests
                 T.True(!vm.CanUndoDelete, "돌아와도 되살리지 않음");
             });
 
+            T.Run("숫자 칸: 쳐 놓은 값은 포커스를 비우면 반영(창 닫기 때), NaN·무한은 받지 않음", () =>
+            {
+                var editor = new HotMacro.Views.Controls.IntervalEditor { Milliseconds = 100 };
+                var w = new Window { Content = editor, Left = -20000, Top = -20000, Width = 400, Height = 120, ShowActivated = true };
+                w.Show();
+                try
+                {
+                    w.Activate();
+                    var box = FindAll<HotMacro.Views.Controls.NumberBox>(editor).First();
+                    box.Focus();
+                    Flush();
+                    T.True(box.IsKeyboardFocused, "숫자 칸에 포커스");
+                    box.Text = "250"; // Enter 없이 쳐 놓은 값
+                    Keyboard.ClearFocus();
+                    Flush();
+                    T.Eq(250, editor.Milliseconds, "포커스를 비우면 반영");
+
+                    box.Focus();
+                    Flush();
+                    box.Text = "NaN";
+                    Keyboard.ClearFocus();
+                    Flush();
+                    T.Eq(250, editor.Milliseconds, "NaN은 받지 않음");
+                    T.Eq("250", box.Text, "칸은 앞 값으로");
+                }
+                finally { w.Close(); }
+                double v;
+                T.True(!HotMacro.Views.Controls.NumberBox.TryParseFinite("NaN", out v), "NaN");
+                T.True(!HotMacro.Views.Controls.NumberBox.TryParseFinite("Infinity", out v), "무한");
+                T.True(!HotMacro.Views.Controls.NumberBox.TryParseFinite(" ", out v), "빈 칸");
+                T.True(HotMacro.Views.Controls.NumberBox.TryParseFinite(" 1.5 ", out v) && v == 1.5, "보통 숫자");
+            });
+
             T.Run("간격 칸: Tab으로 단위 셋에 모두 닿고 방향키로는 단위가 안 바뀜", () =>
             {
                 var first = new TextBox { Text = "앞" };

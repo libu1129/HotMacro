@@ -94,19 +94,32 @@ namespace HotMacro.Views.Controls
         private void OnPaste(object sender, DataObjectPastingEventArgs e)
         {
             var text = e.DataObject.GetData(typeof(string)) as string;
-            if (text == null || !double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            if (text == null || !TryParseFinite(text, out _))
                 e.CancelCommand();
         }
 
         private void Commit()
         {
-            string t = (Text ?? "").Trim();
-            if (t.Length == 0 || !double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+            if (!TryParseFinite(Text, out double v))
             {
                 ShowValue();
                 return;
             }
             SetFromUser(v);
+        }
+
+        /// <summary>
+        /// 숫자로 읽는다. "NaN"·"Infinity"도 double로는 읽히는데, NaN은 최소·최대 비교를 모두 빠져나가
+        /// 칸에는 NaN, 간격은 (int)NaN 때문에 1ms가 됐다. 그런 값은 받지 않는다.
+        /// </summary>
+        internal static bool TryParseFinite(string text, out double v)
+        {
+            string t = (text ?? "").Trim();
+            if (t.Length > 0 && double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v)
+                && !double.IsNaN(v) && !double.IsInfinity(v))
+                return true;
+            v = 0;
+            return false;
         }
 
         private void SetFromUser(double v)
