@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- .NET Framework 4.8: 윈도우 10(1903 이후)·11에 기본으로 들어 있어 exe 하나로 바로 돈다 -->
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>HotMacro</RootNamespace>
+    <StartupObject>HotMacro.Program</StartupObject>
+    <AssemblyName>HotMacro</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\HotMacro.ico</ApplicationIcon>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <!-- 디버그 정보를 exe 안에 넣어 파일 하나로 두면서도 오류 기록에 줄 번호가 남게 한다 -->
+    <DebugType>embedded</DebugType>
+    <Version>1.0.0</Version>
+    <Product>HotMacro</Product>
+    <AssemblyTitle>HotMacro - 단축키 매크로</AssemblyTitle>
+    <Description>단축키로 켜고 끄는 마우스·키보드 매크로</Description>
+    <Copyright>Copyright © 2026 libu1129</Copyright>
+    <NeutralLanguage>ko-KR</NeutralLanguage>
+    <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="PresentationFramework.Aero2" />
+    <Resource Include="Assets\HotMacro.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HotMacro.Tests" />
+  </ItemGroup>
+
+</Project>

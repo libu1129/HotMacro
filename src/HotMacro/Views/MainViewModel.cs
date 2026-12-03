@@ -1,0 +1,313 @@
+using System;
+using System.Collections.ObjectModel;
+using System.Linq;
+using HotMacro.Model;
+
+namespace HotMacro.Views
+{
+    /// <summary>창이 하는 일 중 화면 밖(단축키·실행·트레이·좌표 고르기)에 기대는 부분.</summary>
+    public interface IMacroHost
+    {
+        void StartOrStopFromWindow(Macro macro);
+        void StopAll();
+        void HotkeysChanged();
+        void HotkeyCaptureChanged(bool capturing);
+        void RecordingChanged(bool recording);
+        bool TryPickPoint(out int x, out int y);
+        bool TryGetCursor(out int x, out int y);
+        void OpenSettings();
+    }
+
+    /// <summary>주 화면의 상태와 동작.</summary>
+    public sealed class MainViewModel : Observable
+    {
+        private static readonly int[] DefaultHotkeyVks = { 0x75, 0x76, 0x78 }; // F6 F7 F9
+        private readonly IMacroHost _host;
+        private Macro _selectedMacro;
+        private MacroStep _selectedStep;
+        private string _statusMessage;
+        private bool _isRecording;
+        private Macro _recordingMacro;
+        private int _recordedCount;
+        private string _stopAllProblem;
+        private bool _capturingKey;
+        private string _saveProblem;
+
+        public MainViewModel(AppSettings settings, IMacroHost host)
+        {
+            Settings = settings ?? throw new ArgumentNullException(nameof(settings));
+            _host = host;
+            if (Settings.Macros.Count > 0)
+                SelectedMacro = Settings.Macros[Math.Max(0, Math.Min(Settings.SelectedIndex, Settings.Macros.Count - 1))];
+            Settings.Macros.CollectionChanged += (s, e) => OnPropertyChanged(nameof(HasMacros));
+            Settings.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(AppSettings.RecordHotkey)) OnPropertyChanged(nameof(RecordHint));
+                if (e.PropertyName == nameof(AppSettings.StopAllHotkey)) OnPropertyChanged(nameof(StopAllText));
+            };
+        }
+
+        public AppSettings Settings { get; }
+        public ObservableCollection<Macro> Macros => Settings.Macros;
+        public bool HasMacros => Settings.Macros.Count > 0;
+
+        public Macro SelectedMacro
+        {
+            get => _selectedMacro;
+            set
+            {
+                if (_selectedMacro == value) return;
+                if (_isRecording) IsRecording = false;
+                _selectedMacro = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasSelection));
+                SelectedStep = value?.Steps.FirstOrDefault();
+                int i = value == null ? -1 : Settings.Macros.IndexOf(value);
+                if (i >= 0 && i != Settings.SelectedIndex)
+                {
+                    Settings.SelectedIndex = i;
+                    Settings.MarkDirty();
+                }
+            }
+        }
+
+        public bool HasSelection => _selectedMacro != null;
+
+        public MacroStep SelectedStep
+        {
+            get => _selectedStep;
+            set
+            {
+                if (_selectedStep == value) return;
+                _selectedStep = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasStep));
+            }
+        }
+
+        public bool HasStep => _selectedStep != null;
+
+        /// <summary>창 아래 상태 줄의 글.</summary>
+        public string StatusMessage { get => _statusMessage; set => Set(ref _statusMessage, value); }
+
+        public string StopAllText => _capturingKey ? "키 고르는 중 · 단축키 잠시 풀림"
+            : Settings.StopAllHotkey.IsEmpty ? "모두 멈춤 단축키 없음"
+            : _stopAllProblem != null ? "⚠ 모두 멈춤(" + Settings.StopAllHotkey.Display + ") 안 걸림"
+            : "모두 멈춤: " + Settings.StopAllHotkey.Display;
+
+        /// <summary>모두 멈춤 단축키를 걸지 못한 까닭(없으면 null). 상태 줄 오른쪽에 계속 보인다.</summary>
+        public string StopAllProblem
+        {
+            get => _stopAllProblem;
+            set
+            {
+                if (!Set(ref _stopAllProblem, value)) return;
+                OnPropertyChanged(nameof(StopAllText));
+                OnPropertyChanged(nameof(HasStopAllProblem));
+            }
+        }
+
+        public bool HasStopAllProblem => _stopAllProblem != null;
+
+        /// <summary>키 고르는 칸이 키를 받는 중(그동안 전역 단축키는 풀려 있다).</summary>
+        public bool IsCapturingKey
+        {
+            get => _capturingKey;
+            set { if (Set(ref _capturingKey, value)) OnPropertyChanged(nameof(StopAllText)); }
+        }
+
+        /// <summary>설정을 저장하지 못한 까닭(없으면 null). 다음 저장이 될 때까지 상태 줄에 남는다.</summary>
+        public string SaveProblem { get => _saveProblem; set => Set(ref _saveProblem, value); }
+
+        public string RecordHint => Settings.RecordHotkey.IsEmpty
+            ? "설정에서 위치 기록 단축키를 정하세요."
+            : $"다른 창에서 {Settings.RecordHotkey.Display}을(를) 누를 때마다 그 자리 왼쪽 클릭이 더해집니다.";
+
+        public bool IsRecording
+        {
+            get => _isRecording;
+            set
+            {
+                if (value && _selectedMacro == null) value = false;
+                if (!Set(ref _isRecording, value)) return;
+                _recordingMacro = value ? _selectedMacro : null;
+                _recordedCount = 0;
+                if (value)
+                    StatusMessage = Settings.RecordHotkey.IsEmpty
+                        ? "위치 기록 단축키가 없습니다. 설정에서 정하세요."
+                        : $"위치 기록 중 — {Settings.RecordHotkey.Display}을(를) 누르면 지금 커서 자리가 클릭 동작으로 더해집니다. 끝나면 '기록 끝'.";
+                else
+                    StatusMessage = "위치 기록을 끝냈습니다.";
+                _host?.RecordingChanged(value);
+            }
+        }
+
+        // ---- 매크로 ----
+
+        public void AddMacro()
+        {
+            var m = new Macro
+            {
+                Name = NextName("매크로 "),
+                Hotkey = FreeDefaultHotkey(),
+                IntervalMs = 100,
+            };
+            m.Steps.Add(new MacroStep { Kind = StepKind.Click });
+            Settings.Macros.Add(m);
+            SelectedMacro = m;
+            _host?.HotkeysChanged();
+            StatusMessage = m.Hotkey.IsEmpty
+                ? "새 매크로를 만들었습니다. 단축키를 정하세요."
+                : $"새 매크로를 만들었습니다. {m.Hotkey.Display}로 켜고 끕니다.";
+        }
+
+        public void DuplicateMacro()
+        {
+            var src = _selectedMacro;
+            if (src == null) return;
+            var copy = src.Duplicate(src.Name + " 복사본");
+            Settings.Macros.Insert(Settings.Macros.IndexOf(src) + 1, copy);
+            SelectedMacro = copy;
+            StatusMessage = "복제했습니다. 복사본은 단축키가 비어 있습니다.";
+        }
+
+        public void DeleteMacro()
+        {
+            var m = _selectedMacro;
+            if (m == null) return;
+            int i = Settings.Macros.IndexOf(m);
+            Settings.Macros.Remove(m);
+            SelectedMacro = Settings.Macros.Count == 0 ? null : Settings.Macros[Math.Min(i, Settings.Macros.Count - 1)];
+            _host?.HotkeysChanged();
+            StatusMessage = $"'{m.Name}'을(를) 지웠습니다.";
+        }
+
+        public void MoveMacro(int delta)
+        {
+            var m = _selectedMacro;
+            if (m == null) return;
+            int i = Settings.Macros.IndexOf(m);
+            int j = i + delta;
+            if (j < 0 || j >= Settings.Macros.Count) return;
+            Settings.Macros.Move(i, j);
+            Settings.SelectedIndex = j;
+            Settings.MarkDirty();
+        }
+
+        // ---- 동작 ----
+
+        public void AddStep(StepKind kind)
+        {
+            var m = _selectedMacro;
+            if (m == null) return;
+            var step = new MacroStep { Kind = kind };
+            switch (kind)
+            {
+                case StepKind.Move:
+                    step.Position = PositionMode.Fixed;
+                    if (_host != null && _host.TryGetCursor(out int x, out int y)) { step.X = x; step.Y = y; }
+                    break;
+                case StepKind.Wheel:
+                    step.WheelNotches = -3;
+                    break;
+            }
+            InsertStep(m, step);
+            StatusMessage = kind == StepKind.Key ? "'보낼 키' 칸을 누른 뒤 키를 누르세요."
+                : kind == StepKind.Text ? "보낼 글자를 적으세요."
+                : null;
+        }
+
+        public void DuplicateStep()
+        {
+            var m = _selectedMacro;
+            var s = _selectedStep;
+            if (m == null || s == null) return;
+            InsertStep(m, s.Clone());
+        }
+
+        public void DeleteStep()
+        {
+            var m = _selectedMacro;
+            var s = _selectedStep;
+            if (m == null || s == null) return;
+            int i = m.Steps.IndexOf(s);
+            m.Steps.Remove(s);
+            SelectedStep = m.Steps.Count == 0 ? null : m.Steps[Math.Min(i, m.Steps.Count - 1)];
+        }
+
+        public void MoveStep(int delta)
+        {
+            var m = _selectedMacro;
+            var s = _selectedStep;
+            if (m == null || s == null) return;
+            int i = m.Steps.IndexOf(s);
+            int j = i + delta;
+            if (j < 0 || j >= m.Steps.Count) return;
+            m.Steps.Move(i, j);
+        }
+
+        /// <summary>위치 기록 단축키가 눌렸다: 기록 중인 매크로에 그 자리 왼쪽 클릭을 더한다.</summary>
+        public string AddRecordedPoint(int x, int y)
+        {
+            var m = _recordingMacro;
+            if (!_isRecording || m == null) return null;
+            var step = new MacroStep { Kind = StepKind.Click, Position = PositionMode.Fixed, X = x, Y = y };
+            m.Steps.Add(step);
+            if (m == _selectedMacro) SelectedStep = step;
+            _recordedCount++;
+            string text = $"기록 {_recordedCount}: ({x}, {y})";
+            StatusMessage = text + $" — '{m.Name}'의 {m.Steps.Count}번째 동작";
+            return text;
+        }
+
+        public void PickPointForSelectedStep()
+        {
+            var s = _selectedStep;
+            if (s == null || _host == null) return;
+            if (_host.TryPickPoint(out int x, out int y))
+            {
+                s.X = x;
+                s.Y = y;
+                s.Position = PositionMode.Fixed;
+                StatusMessage = $"좌표를 ({x}, {y})로 정했습니다.";
+            }
+            else
+            {
+                StatusMessage = "좌표 고르기를 그만뒀습니다.";
+            }
+        }
+
+        public void StartOrStop()
+        {
+            if (_selectedMacro != null) _host?.StartOrStopFromWindow(_selectedMacro);
+        }
+
+        private void InsertStep(Macro m, MacroStep step)
+        {
+            int at = _selectedStep == null ? m.Steps.Count : m.Steps.IndexOf(_selectedStep) + 1;
+            if (at <= 0 || at > m.Steps.Count) at = m.Steps.Count;
+            m.Steps.Insert(at, step);
+            SelectedStep = step;
+        }
+
+        private string NextName(string prefix)
+        {
+            for (int n = Settings.Macros.Count + 1; ; n++)
+            {
+                string name = prefix + n;
+                if (Settings.Macros.All(m => m.Name != name)) return name;
+            }
+        }
+
+        private KeyCombo FreeDefaultHotkey()
+        {
+            foreach (int vk in DefaultHotkeyVks)
+            {
+                var k = new KeyCombo(KeyMods.None, vk);
+                if (k == Settings.StopAllHotkey || k == Settings.RecordHotkey) continue;
+                if (Settings.Macros.All(m => m.Hotkey != k)) return k;
+            }
+            return KeyCombo.None;
+        }
+    }
+}

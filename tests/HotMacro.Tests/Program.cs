@@ -1,0 +1,38 @@
+using System;
+using System.IO;
+using System.Linq;
+
+namespace HotMacro.Tests
+{
+    /// <summary>
+    /// 시험 실행: HotMacro.Tests.exe [그림 폴더] [--core|--ui] [--aero2]
+    /// 실패가 하나라도 있으면 1을 돌려준다.
+    /// </summary>
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            if (args.Contains("--interactive"))
+            {
+                // 사용자 화면에서만: 실제 클릭·키·단축키·간격을 시험 창에 보내 본다.
+                string dir = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal))
+                             ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "interactive");
+                return InteractiveTests.Run(dir);
+            }
+            string outDir = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal))
+                            ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shots");
+            bool core = !args.Contains("--ui");
+            bool ui = !args.Contains("--core");
+
+            if (core) CoreTests.RunAll();
+            if (ui) UiTests.RunAll(outDir, args.Contains("--aero2"));
+
+            Console.WriteLine();
+            Console.WriteLine($"통과 {T.Passed} · 실패 {T.Failures.Count}");
+            foreach (var f in T.Failures) Console.WriteLine("  - " + f);
+            return T.Failures.Count == 0 ? 0 : 1;
+        }
+    }
+}

@@ -1,0 +1,428 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Linq;
+using System.Windows;
+using System.Windows.Threading;
+using HotMacro.Engine;
+using HotMacro.Model;
+using HotMacro.Services;
+using Microsoft.Win32;
+
+namespace HotMacro.Views
+{
+    /// <summary>
+    /// 주 창. 단축키 등록·매크로 실행·트레이·자동 저장을 맡는다(IMacroHost).
+    /// </summary>
+    public partial class MainWindow : Window, IMacroHost
+    {
+        private readonly SettingsStore _store;
+        private readonly AppSettings _settings;
+        private readonly SingleInstance _single;
+        private readonly MainViewModel _vm;
+        private readonly DispatcherTimer _saveTimer;
+        private readonly HashSet<Macro> _watched = new HashSet<Macro>();
+        private HotkeyManager _hotkeys;
+        private RunController _runs;
+        private TrayIcon _tray;
+        private bool _capturing;
+        private bool _exiting;
+        private bool _trayHintShown;
+        private string _stopAllProblem;
+
+        public MainWindow(SettingsStore store, AppSettings settings, string loadNotice, SingleInstance single)
+        {
+            _store = store ?? throw new ArgumentNullException(nameof(store));
+            _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+            _single = single;
+            InitializeComponent();
+
+            _vm = new MainViewModel(settings, this);
+            View.DataContext = _vm;
+            View.HotkeyCaptureChanged += HotkeyCaptureChanged;
+            View.SettingsRequested += OpenSettings;
+            _vm.StatusMessage = loadNotice ?? "준비됐습니다. 매크로의 단축키를 누르면 시작하고, 다시 누르면 멈춥니다.";
+
+            _saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
+            _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); SaveNow(); };
+
+            RestorePlacement();
+            Topmost = _settings.Topmost;
+            // 창을 옮기거나 크기를 바꾸면 곧 저장한다(끝낼 때만 저장하면 강제 종료 때 잃는다).
+            LocationChanged += (s, e) => PlacementChanged();
+            SizeChanged += (s, e) => PlacementChanged();
+
+            _settings.Changed += (s, e) => { _saveTimer.Stop(); _saveTimer.Start(); };
+            _settings.PropertyChanged += OnSettingsPropertyChanged;
+            _settings.Macros.CollectionChanged += OnMacrosChanged;
+            foreach (var m in _settings.Macros) Watch(m);
+        }
+
+        // ---------------- 창 수명 ----------------
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            _hotkeys = new HotkeyManager();
+            bool highRes;
+            using (var w = new PreciseWaiter()) highRes = w.IsHighResolution;
+            _runs = new RunController(() => new Win32InputSink(), Dispatcher, needTimerResolution: !highRes);
+            _runs.Notify += OnRunNotify;
+            _runs.ActiveChanged += UpdateRunningIndicators;
+
+            try
+            {
+                // exe에 넣은 여러 크기 아이콘에서 알림 영역 크기(배율에 따라 16·20·24…)에 맞는 것을 고른다.
+                var info = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/HotMacro.ico"));
+                using (var stream = info.Stream)
+                using (var icon = new System.Drawing.Icon(stream, System.Windows.Forms.SystemInformation.SmallIconSize))
+                    _tray = new TrayIcon(icon, ShowFromTray, () => _runs.StopAll(), ExitApp);
+            }
+            catch (Exception)
+            {
+                _tray = null; // 알림 영역이 없는 환경
+            }
+
+            RefreshHotkeys();
+            UpdateRunningIndicators();
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            _single?.ListenForActivation(() => Dispatcher.BeginInvoke(new Action(ShowFromTray)));
+        }
+
+        private void PlacementChanged()
+        {
+            if (!IsLoaded || _exiting || WindowState == WindowState.Minimized) return;
+            SavePlacement();
+            _settings.MarkDirty();
+        }
+
+        protected override void OnStateChanged(EventArgs e)
+        {
+            base.OnStateChanged(e);
+            if (WindowState != WindowState.Minimized) PlacementChanged();
+            if (WindowState == WindowState.Minimized && _settings.MinimizeToTray && _tray != null && !_exiting)
+            {
+                Hide();
+                if (!_trayHintShown && _settings.ShowToasts)
+                {
+                    _trayHintShown = true;
+                    ToastWindow.ShowNearCursor("HotMacro는 알림 영역에서 계속 돕니다", true, 2200);
+                }
+            }
+        }
+
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            _exiting = true;
+            SavePlacement();
+            base.OnClosing(e);
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _runs?.Shutdown();
+            _hotkeys?.Dispose();
+            _tray?.Dispose();
+            ToastWindow.DisposeShared();
+            _saveTimer.Stop();
+            if (!SaveNow())
+                MessageBox.Show("설정을 저장하지 못했습니다. 이번에 바꾼 내용이 사라질 수 있습니다.\n\n" + _vm.SaveProblem,
+                    "HotMacro", MessageBoxButton.OK, MessageBoxImage.Warning);
+            base.OnClosed(e);
+            Application.Current?.Shutdown();
+        }
+
+        private void ExitApp()
+        {
+            _exiting = true;
+            Close();
+        }
+
+        private void ShowFromTray()
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = _settings.WindowMaximized ? WindowState.Maximized : WindowState.Normal;
+            Activate();
+            Topmost = true;   // 앞으로 확실히 불러오기
+            Topmost = _settings.Topmost;
+            Focus();
+        }
+
+        // ---------------- 저장 ----------------
+
+        private bool SaveNow()
+        {
+            try
+            {
+                // 이미 실패 중이면(읽기 전용 폴더 등) 기다리며 다시 해 보지 않는다: 창을 끄는 동안 화면이 멈칫하지 않게.
+                _store.Save(_settings, _vm.SaveProblem == null ? 4 : 1);
+                _vm.SaveProblem = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _vm.SaveProblem = $"설정을 저장하지 못했습니다({_store.FilePath}): {ex.Message}";
+                return false;
+            }
+        }
+
+        private void RestorePlacement()
+        {
+            // 작은 화면(예: 1920x1080 150% 배율은 작업 영역 높이가 약 690)에서도 창이 작업 표시줄에 걸리지 않게 줄인다.
+            var work = SystemParameters.WorkArea;
+            Width = Math.Max(MinWidth, Math.Min(_settings.WindowWidth, work.Width));
+            Height = Math.Max(MinHeight, Math.Min(_settings.WindowHeight, work.Height));
+            double l = _settings.WindowLeft, t = _settings.WindowTop;
+            bool onScreen = !double.IsNaN(l) && !double.IsNaN(t)
+                && l + 80 > SystemParameters.VirtualScreenLeft
+                && t + 40 > SystemParameters.VirtualScreenTop
+                && l + 80 < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth
+                && t + 40 < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight;
+            if (onScreen)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = l;
+                Top = t;
+            }
+            else
+            {
+                WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+            if (_settings.WindowMaximized) WindowState = WindowState.Maximized;
+        }
+
+        private void SavePlacement()
+        {
+            var r = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+            if (!r.IsEmpty && r.Width > 0)
+            {
+                _settings.WindowLeft = r.Left;
+                _settings.WindowTop = r.Top;
+                _settings.WindowWidth = r.Width;
+                _settings.WindowHeight = r.Height;
+            }
+            _settings.WindowMaximized = WindowState == WindowState.Maximized;
+        }
+
+        // ---------------- 단축키 ----------------
+
+        private void OnSettingsPropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(AppSettings.Topmost):
+                    Topmost = _settings.Topmost;
+                    break;
+                case nameof(AppSettings.StopAllHotkey):
+                case nameof(AppSettings.RecordHotkey):
+                    RefreshHotkeys();
+                    break;
+            }
+        }
+
+        private void OnMacrosChanged(object sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.OldItems != null)
+                foreach (Macro m in e.OldItems)
+                {
+                    Unwatch(m);
+                    _runs?.Stop(m); // 지운 매크로가 계속 돌지 않게
+                }
+            if (e.NewItems != null)
+                foreach (Macro m in e.NewItems) Watch(m);
+            if (e.Action == NotifyCollectionChangedAction.Reset)
+            {
+                _runs?.StopAll();
+                foreach (var m in _watched.ToList()) Unwatch(m);
+                foreach (var m in _settings.Macros) Watch(m);
+            }
+            if (e.Action != NotifyCollectionChangedAction.Move) RefreshHotkeys();
+        }
+
+        private void Watch(Macro m)
+        {
+            if (_watched.Add(m)) m.PropertyChanged += OnMacroPropertyChanged;
+        }
+
+        private void Unwatch(Macro m)
+        {
+            if (_watched.Remove(m)) m.PropertyChanged -= OnMacroPropertyChanged;
+        }
+
+        private void OnMacroPropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(Macro.Enabled) && sender is Macro off && !off.Enabled)
+                _runs?.Stop(off); // 끄면 돌던 것도 멈춘다(끈 뒤에는 단축키로 멈출 수 없으므로)
+            if (e.PropertyName == nameof(Macro.Hotkey) || e.PropertyName == nameof(Macro.Enabled)) RefreshHotkeys();
+            else if (e.PropertyName == nameof(Macro.Name)) UpdateRunningIndicators();
+        }
+
+        /// <summary>모든 전역 단축키를 풀고 지금 설정대로 다시 건다. 겹치거나 실패한 것은 매크로에 표시한다.</summary>
+        public void RefreshHotkeys()
+        {
+            if (_hotkeys == null) return;
+            _hotkeys.UnregisterAll();
+            foreach (var m in _settings.Macros) m.HotkeyProblem = null;
+            _stopAllProblem = null;
+            _vm.StopAllProblem = null;
+            if (_capturing) return;
+
+            var used = new Dictionary<KeyCombo, string>();
+            bool Register(KeyCombo k, string owner, Action onPressed, Action<string> onProblem)
+            {
+                if (k.IsEmpty) return false;
+                string rule = HotkeyRules.Check(k);
+                if (rule != null) { onProblem(rule); return false; }
+                if (used.TryGetValue(k, out string other)) { onProblem($"'{other}'와(과) 단축키({k.Display})가 겹칩니다."); return false; }
+                if (!_hotkeys.TryRegister(k, onPressed, out string error)) { onProblem(error); return false; }
+                used[k] = owner;
+                return true;
+            }
+
+            Register(_settings.StopAllHotkey, "모두 멈춤", OnStopAllHotkey, p => _stopAllProblem = p);
+            if (_vm.IsRecording)
+                Register(_settings.RecordHotkey, "위치 기록", OnRecordHotkey,
+                    p => _vm.StatusMessage = "위치 기록 단축키 문제: " + p);
+            foreach (var m in _settings.Macros)
+            {
+                if (!m.Enabled) continue;
+                var macro = m;
+                Register(m.Hotkey, m.Name, () => _runs.ToggleFromHotkey(macro), p => macro.HotkeyProblem = p);
+            }
+            _vm.StopAllProblem = _stopAllProblem;
+            if (_stopAllProblem != null) _vm.StatusMessage = "모두 멈춤 단축키 문제: " + _stopAllProblem;
+        }
+
+        public void HotkeysChanged() => RefreshHotkeys();
+
+        public void HotkeyCaptureChanged(bool capturing)
+        {
+            if (capturing && _runs != null && _runs.AnyActive) _runs.StopAll();
+            _capturing = capturing;
+            _vm.IsCapturingKey = capturing;
+            RefreshHotkeys();
+        }
+
+        private void OnStopAllHotkey()
+        {
+            if (_runs == null) return;
+            if (_runs.AnyActive)
+            {
+                _runs.StopAll();
+                _vm.StatusMessage = "모두 멈춤 단축키로 모든 매크로를 멈췄습니다.";
+            }
+            else if (_settings.ShowToasts)
+            {
+                ToastWindow.ShowNearCursor("돌고 있는 매크로가 없습니다", true, 1000);
+            }
+        }
+
+        private void OnRecordHotkey()
+        {
+            if (!TryGetCursor(out int x, out int y)) return;
+            string text = _vm.AddRecordedPoint(x, y);
+            if (text != null && _settings.ShowToasts) ToastWindow.ShowNearCursor("● " + text, true, 1100);
+        }
+
+        public void RecordingChanged(bool recording) => RefreshHotkeys();
+
+        // ---------------- 실행 ----------------
+
+        public void StartOrStopFromWindow(Macro macro) => _runs?.ToggleFromWindow(macro, _settings.StartDelaySec);
+
+        public void StopAll() => _runs?.StopAll();
+
+        private void OnRunNotify(Macro m, string text, bool good)
+        {
+            _vm.StatusMessage = text;
+            if (_settings.ShowToasts) ToastWindow.ShowNearCursor(text, good);
+        }
+
+        private void UpdateRunningIndicators()
+        {
+            int n = _runs?.ActiveCount ?? 0;
+            Title = n > 0 ? $"HotMacro · 실행 중 {n}개" : "HotMacro";
+            if (_tray != null)
+            {
+                string names = string.Join(", ", (_runs?.ActiveMacros ?? Enumerable.Empty<Macro>()).Select(m => m.Name));
+                _tray.SetState(n, n > 0 ? "HotMacro · 실행 중: " + names : "HotMacro · 대기 중");
+            }
+        }
+
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason != SessionSwitchReason.SessionLock && e.Reason != SessionSwitchReason.ConsoleDisconnect
+                && e.Reason != SessionSwitchReason.RemoteDisconnect)
+                return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_runs == null || !_runs.AnyActive) return;
+                _runs.StopAll();
+                _vm.StatusMessage = "화면이 잠기거나 연결이 끊겨 모든 매크로를 멈췄습니다.";
+            }));
+        }
+
+        // ---------------- 좌표·설정 ----------------
+
+        public bool TryPickPoint(out int x, out int y)
+        {
+            bool wasVisible = IsVisible;
+            Hide();
+            try
+            {
+                return PointPicker.TryPick(out x, out y);
+            }
+            finally
+            {
+                if (wasVisible)
+                {
+                    Show();
+                    Activate();
+                }
+            }
+        }
+
+        public bool TryGetCursor(out int x, out int y) => new Win32InputSink().TryGetCursor(out x, out y);
+
+        public void OpenSettings()
+        {
+            var vm = new SettingsViewModel(_settings, _store.FilePath, _store.IsPortable, SystemTweaks.IsElevated())
+            {
+                Problem = _stopAllProblem,
+            };
+            var w = new SettingsWindow(vm) { Owner = this, Topmost = Topmost };
+            w.HotkeyCaptureChanged += HotkeyCaptureChanged;
+            w.RestartElevatedRequested += () =>
+            {
+                _saveTimer.Stop();
+                SaveNow();
+                if (SystemTweaks.RestartElevated())
+                {
+                    w.Close();
+                    ExitApp();
+                }
+                else
+                {
+                    vm.Problem = "관리자 권한으로 다시 시작하지 않았습니다(사용자 계정 컨트롤에서 거절됨).";
+                }
+            };
+            // 설정 창이 열려 있는 동안 생긴 단축키 문제를 보여 준다.
+            PropertyChangedEventHandler onSettings = (s, e) =>
+            {
+                if (e.PropertyName == nameof(AppSettings.StopAllHotkey) || e.PropertyName == nameof(AppSettings.RecordHotkey))
+                    vm.Problem = _stopAllProblem;
+            };
+            _settings.PropertyChanged += onSettings;
+            try
+            {
+                w.ShowDialog();
+            }
+            finally
+            {
+                _settings.PropertyChanged -= onSettings;
+            }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+# 빌드 산출물
+bin/
+obj/
+dist/
+.vs/
+*.user
+
+# 시험이 뽑는 화면 그림
+tests/**/shots/
+
+*.log
