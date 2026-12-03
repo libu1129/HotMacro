@@ -50,6 +50,7 @@ namespace HotMacro.Tests
             {
                 ("1-main-click", vm => Select(vm, 1, 0), 1060, 690),
                 ("2-step-key", vm => Select(vm, 1, 2), 1060, 690),
+                ("2b-step-key-conflict", vm => { Select(vm, 1, 2); vm.SelectedStep.Key = new KeyCombo(KeyMods.None, 0x75); }, 1060, 690),
                 ("3-step-text", vm => Select(vm, 1, 1), 1060, 690),
                 ("4-step-wheel-problem", vm => Select(vm, 2, 0), 1060, 690),
                 ("5-running", vm => Select(vm, 0, 0), 1060, 690),
@@ -85,6 +86,26 @@ namespace HotMacro.Tests
                     CheckRadioGroups(view);
                 });
             }
+
+            T.Run("보낼 키가 HotMacro 단축키와 같으면 경고", () =>
+            {
+                var vm = new MainViewModel(SampleSettings(), new NullHost());
+                Select(vm, 1, 2);
+                var st = vm.SelectedStep;
+                T.Eq(StepKind.Key, st.Kind, "키 동작을 고름");
+                string seen = null;
+                vm.PropertyChanged += (s, e) => { if (e.PropertyName == nameof(MainViewModel.KeyConflictText)) seen = vm.KeyConflictText; };
+                st.Key = new KeyCombo(KeyMods.None, 0x13);
+                T.True(seen != null && seen.Contains("모두 멈춤"), "모두 멈춤 키: " + seen);
+                st.Key = new KeyCombo(KeyMods.None, 0x75);
+                T.True(vm.KeyConflictText != null && vm.KeyConflictText.Contains(vm.Settings.Macros[0].Name), "다른 매크로 단축키: " + vm.KeyConflictText);
+                st.Key = new KeyCombo(KeyMods.None, 0x76);
+                T.True(vm.KeyConflictText == null, "걸리지 않은 단축키(다른 프로그램이 씀)는 보내도 반응이 없으니 경고 안 함: " + vm.KeyConflictText);
+                st.Key = vm.SelectedMacro.Hotkey;
+                T.True(vm.KeyConflictText != null && vm.KeyConflictText.Contains("스스로"), "자기 단축키: " + vm.KeyConflictText);
+                st.Key = new KeyCombo(KeyMods.Ctrl, 0x43);
+                T.True(vm.KeyConflictText == null, "겹치지 않으면 없음");
+            });
 
             T.Run("지운 동작 되돌리기: 원래 자리로, 다른 매크로를 고르면 버림", () =>
             {

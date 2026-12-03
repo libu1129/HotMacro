@@ -43,6 +43,19 @@ namespace HotMacro.Views
             View.HotkeyCaptureChanged += HotkeyCaptureChanged;
             View.SettingsRequested += OpenSettings;
             _vm.StatusMessage = loadNotice ?? "준비됐습니다. 매크로의 단축키를 누르면 시작하고, 다시 누르면 멈춥니다.";
+            if (loadNotice != null)
+            {
+                // 설정 파일 문제(원본 사본 위치 포함)는 상태 줄 글이 곧 덮이므로 창이 뜬 뒤 한 번 상자로도 알린다.
+                EventHandler showOnce = null;
+                showOnce = (s, e) =>
+                {
+                    ContentRendered -= showOnce;
+                    Dispatcher.BeginInvoke(new Action(() =>
+                        MessageBox.Show(this, loadNotice, "HotMacro", MessageBoxButton.OK, MessageBoxImage.Information)),
+                        DispatcherPriority.ApplicationIdle);
+                };
+                ContentRendered += showOnce;
+            }
 
             _saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); SaveNow(); };
@@ -260,13 +273,23 @@ namespace HotMacro.Views
             if (e.PropertyName == nameof(Macro.Enabled) && sender is Macro off && !off.Enabled)
                 _runs?.Stop(off); // 끄면 돌던 것도 멈춘다(끈 뒤에는 단축키로 멈출 수 없으므로)
             if (e.PropertyName == nameof(Macro.Hotkey) || e.PropertyName == nameof(Macro.Enabled)) RefreshHotkeys();
-            else if (e.PropertyName == nameof(Macro.Name)) UpdateRunningIndicators();
+            else if (e.PropertyName == nameof(Macro.Name))
+            {
+                UpdateRunningIndicators();
+                _vm.RefreshKeyConflict(); // 경고 글에 매크로 이름이 든다
+            }
         }
 
         /// <summary>모든 전역 단축키를 풀고 지금 설정대로 다시 건다. 겹치거나 실패한 것은 매크로에 표시한다.</summary>
         public void RefreshHotkeys()
         {
             if (_hotkeys == null) return;
+            try { RegisterAll(); }
+            finally { _vm.RefreshKeyConflict(); } // 걸렸는지에 따라 '보낼 키' 경고가 달라진다
+        }
+
+        private void RegisterAll()
+        {
             _hotkeys.UnregisterAll();
             foreach (var m in _settings.Macros) m.HotkeyProblem = null;
             _stopAllProblem = null;

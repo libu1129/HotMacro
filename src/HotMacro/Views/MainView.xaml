@@ -400,6 +400,9 @@
                                                     <c:HotkeyBox Mode="KeyStep" Combo="{Binding Key}" EmptyText="눌러서 키 정하기"
                                                                  CaptureChanged="OnHotkeyCaptureChanged" AutomationProperties.Name="보낼 키" />
                                                     <TextBlock Text="칸을 누른 뒤 Ctrl+C처럼 보낼 키를 누르세요." Style="{StaticResource Hint}" Margin="0,5,0,0" />
+                                                    <TextBlock Text="{Binding DataContext.KeyConflictText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                               Visibility="{Binding DataContext.KeyConflictText, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NotEmptyVis}}"
+                                                               Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" Margin="0,5,0,0" />
                                                 </StackPanel>
                                             </Grid>
 
@@ -408,7 +411,7 @@
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="52" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                                 <TextBlock Text="글자" Style="{StaticResource DetailLabel}" VerticalAlignment="Top" Margin="0,7,0,0" />
                                                 <StackPanel Grid.Column="1">
-                                                    <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True"
+                                                    <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True" MaxLength="10000"
                                                              TextWrapping="Wrap" Height="88" VerticalContentAlignment="Top" AutomationProperties.Name="보낼 글자" />
                                                     <TextBlock Text="한글·기호도 그대로 들어갑니다.&#x0a;줄바꿈은 Enter 키로 보냅니다." Style="{StaticResource Hint}" Margin="0,5,0,0" />
                                                 </StackPanel>

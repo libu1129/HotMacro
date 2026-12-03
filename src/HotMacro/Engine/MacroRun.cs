@@ -272,6 +272,7 @@ namespace HotMacro.Engine
             if (key.Has(KeyMods.Win)) mods.Add(ModVks[3]);
 
             Enter(ct);
+            bool gateHeld = true;
             try
             {
                 var down = new InputBatch();
@@ -290,17 +291,33 @@ namespace HotMacro.Engine
                 foreach (int m in mods) _downKeys.Add(m);
                 _downKeys.Add(key.Vk);
 
+                // 보통 키(W 등)를 누르고 있는 동안에는 문을 놓아 다른 매크로가 계속 돌게 한다(사람이 W를 누른 채 클릭하듯).
+                // Ctrl·Alt·Shift·Win이 들면 다른 매크로의 키 조합이 그 수식키를 풀거나 그 입력에 수식키가 섞이므로,
+                // 마우스 누르고 있기(끌기가 되지 않게)와 함께 문을 계속 쥔다.
+                bool shareGate = mods.Count == 0 && !KeyNames.IsModifierVk(key.Vk);
+                if (shareGate)
+                {
+                    InputGate.Release();
+                    gateHeld = false;
+                }
+
                 bool finished = waiter.Wait(step.HoldMs, ct);
 
+                // 떼기는 다른 매크로의 한 단계 사이에 끼지 않게 문을 잠깐(0.2초) 기다린다. 멈출 때는 기다리지 않고 바로 뗀다.
+                if (!gateHeld && finished)
+                {
+                    try { gateHeld = InputGate.Wait(200, ct); }
+                    catch (OperationCanceledException) { finished = false; }
+                }
                 var up = new InputBatch().KeyUp(key.Vk);
                 for (int i = mods.Count - 1; i >= 0; i--) up.KeyUp(mods[i]);
                 _sink.Send(up);
-                _downKeys.Clear();
+                _downKeys.Clear(); // 보내기에 실패하면 남겨 두어 ReleaseAll이 다시 뗀다(눌린 채 남지 않게)
                 if (!finished) throw new OperationCanceledException(ct);
             }
             finally
             {
-                InputGate.Release();
+                if (gateHeld) InputGate.Release();
             }
         }
 

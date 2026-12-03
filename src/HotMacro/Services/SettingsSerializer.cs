@@ -36,11 +36,15 @@ namespace HotMacro.Services
         }
 
         /// <summary>JSON 글을 읽는다. JSON 객체가 아니면 FormatException.</summary>
-        public static AppSettings FromJson(string json)
+        public static AppSettings FromJson(string json) => FromJson(json, out _);
+
+        /// <summary>JSON 글을 읽고, 값이 있는데 모양이 틀려 기본값으로 바꾼 것(problems)도 알려 준다.</summary>
+        public static AppSettings FromJson(string json, out List<string> problems)
         {
             var parsed = Json.Parse(json);
             if (!(parsed is Dictionary<string, object>)) throw new FormatException("설정 파일 맨 바깥이 객체가 아닙니다");
-            var o = new JsonObj(parsed);
+            problems = new List<string>();
+            var o = new JsonObj(parsed, problems);
 
             // 기본값은 모델 클래스 한 곳에만 둔다: 새로 만든 객체의 값을 '없을 때 값'으로 쓴다.
             var s = new AppSettings();
@@ -49,8 +53,8 @@ namespace HotMacro.Services
             s.MinimizeToTray = o.Bool("minimizeToTray", s.MinimizeToTray);
             s.ShowToasts = o.Bool("showToasts", s.ShowToasts);
             s.StartDelaySec = o.Int("startDelaySec", s.StartDelaySec, 0, 10);
-            if (o.Has("stopAllHotkey")) s.StopAllHotkey = KeyCombo.Parse(o.Str("stopAllHotkey", ""));
-            if (o.Has("recordHotkey")) s.RecordHotkey = KeyCombo.Parse(o.Str("recordHotkey", ""));
+            if (o.Has("stopAllHotkey")) s.StopAllHotkey = ParseKey(o, "stopAllHotkey");
+            if (o.Has("recordHotkey")) s.RecordHotkey = ParseKey(o, "recordHotkey");
 
             var w = o.Obj("window");
             s.WindowLeft = w.Dbl("left", s.WindowLeft);
@@ -61,7 +65,8 @@ namespace HotMacro.Services
 
             foreach (var item in o.Arr("macros"))
             {
-                if (item is Dictionary<string, object>) s.Macros.Add(MacroFromObj(new JsonObj(item)));
+                if (item is Dictionary<string, object>) s.Macros.Add(MacroFromObj(new JsonObj(item, problems)));
+                else if (item != null) o.Report("macros[]", item);
             }
             s.SelectedIndex = o.Int("selectedIndex", 0, 0, Math.Max(0, s.Macros.Count - 1));
             return s;
@@ -90,15 +95,25 @@ namespace HotMacro.Services
             m.Id = o.Str("id", null);
             m.Name = o.Str("name", m.Name);
             m.Enabled = o.Bool("enabled", m.Enabled);
-            m.Hotkey = KeyCombo.Parse(o.Str("hotkey", ""));
+            m.Hotkey = ParseKey(o, "hotkey");
             m.IntervalMs = o.Int("intervalMs", m.IntervalMs, Macro.MinIntervalMs, Macro.MaxIntervalMs);
             m.Repeat = o.Enum("repeat", m.Repeat);
             m.RepeatCount = o.Int("repeatCount", m.RepeatCount, 1, Macro.MaxRepeatCount);
             foreach (var item in o.Arr("steps"))
             {
-                if (item is Dictionary<string, object>) m.Steps.Add(StepFromObj(new JsonObj(item)));
+                if (item is Dictionary<string, object>) m.Steps.Add(StepFromObj(new JsonObj(item, o.Problems)));
+                else if (item != null) o.Report("steps[]", item);
             }
             return m;
+        }
+
+        /// <summary>단축키 글을 읽는다. 글이 있는데 알 수 없는 키면 문제로 적고 '없음'.</summary>
+        private static KeyCombo ParseKey(JsonObj o, string key)
+        {
+            string text = o.Str(key, "");
+            var k = KeyCombo.Parse(text);
+            if (k.IsEmpty && !string.IsNullOrWhiteSpace(text)) o.Report(key, text);
+            return k;
         }
 
         private static Dictionary<string, object> StepToObj(MacroStep s)
@@ -151,7 +166,7 @@ namespace HotMacro.Services
             s.Y = o.Int("y", s.Y);
             s.ReturnCursor = o.Bool("returnCursor", s.ReturnCursor);
             s.HoldMs = o.Int("holdMs", s.HoldMs, 0, MacroStep.MaxHoldMs);
-            s.Key = KeyCombo.Parse(o.Str("key", ""));
+            s.Key = ParseKey(o, "key");
             s.Text = o.Str("text", s.Text);
             s.WheelNotches = o.Int("notches", s.WheelNotches, -MacroStep.MaxWheelNotches, MacroStep.MaxWheelNotches);
             s.DelayMs = o.NullableInt("delayMs", Macro.MinIntervalMs, Macro.MaxIntervalMs);

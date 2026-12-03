@@ -1,6 +1,7 @@
 using System;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Linq;
 using HotMacro.Model;
 
@@ -81,11 +82,47 @@ namespace HotMacro.Views
             set
             {
                 if (_selectedStep == value) return;
+                if (_selectedStep != null) _selectedStep.PropertyChanged -= OnSelectedStepChanged;
                 _selectedStep = value;
+                if (_selectedStep != null) _selectedStep.PropertyChanged += OnSelectedStepChanged;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasStep));
+                OnPropertyChanged(nameof(KeyConflictText));
             }
         }
+
+        private void OnSelectedStepChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(MacroStep.Key) || e.PropertyName == nameof(MacroStep.Kind))
+                OnPropertyChanged(nameof(KeyConflictText));
+        }
+
+        /// <summary>
+        /// 고른 '키' 동작의 키가 HotMacro 단축키와 같으면 그 경고. 매크로가 보낸 키도 단축키로 잡혀
+        /// 그 매크로가 켜지거나 꺼지고, 모두 멈춤이면 모든 매크로가 멈춘다(일부러 이어 쓰는 경우도 있어 막지는 않는다).
+        /// </summary>
+        public string KeyConflictText
+        {
+            get
+            {
+                var s = _selectedStep;
+                if (s == null || s.Kind != StepKind.Key || s.Key.IsEmpty) return null;
+                if (s.Key == Settings.StopAllHotkey && _stopAllProblem == null)
+                    return "⚠ 모두 멈춤 단축키와 같아서, 이 키를 보내면 모든 매크로가 멈춥니다.";
+                foreach (var m in Settings.Macros)
+                {
+                    // 걸리지 않은 단축키(다른 프로그램과 겹침 등)는 보내도 반응하지 않으므로 경고하지 않는다.
+                    if (!m.Enabled || m.Hotkey != s.Key || m.HasHotkeyProblem) continue;
+                    return m == _selectedMacro
+                        ? "⚠ 이 매크로의 단축키와 같아서, 이 키를 보내면 이 매크로가 스스로 멈춥니다."
+                        : $"⚠ '{m.Name}' 매크로의 단축키와 같아서, 이 키를 보내면 그 매크로가 켜지거나 꺼집니다.";
+                }
+                return null;
+            }
+        }
+
+        /// <summary>단축키·켜 둠이 바뀌었다(창이 단축키를 다시 걸 때 부른다).</summary>
+        public void RefreshKeyConflict() => OnPropertyChanged(nameof(KeyConflictText));
 
         public bool HasStep => _selectedStep != null;
 

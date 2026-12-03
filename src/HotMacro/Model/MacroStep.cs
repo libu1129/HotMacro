@@ -48,7 +48,7 @@ namespace HotMacro.Model
             set
             {
                 var v = value ?? "";
-                if (v.Length > MaxTextLength) v = v.Substring(0, MaxTextLength);
+                v = TextCut.Head(v, MaxTextLength);
                 if (Set(ref _text, v)) Refresh();
             }
         }
@@ -218,7 +218,7 @@ namespace HotMacro.Model
         private static string Shorten(string s, int max)
         {
             s = s.Replace("\r\n", "⏎").Replace('\n', '⏎').Replace('\r', '⏎').Replace('\t', '→');
-            return s.Length <= max ? s : s.Substring(0, max) + "…";
+            return s.Length <= max ? s : TextCut.Head(s, max) + "…";
         }
 
         internal static int Clamp(int v, int min, int max) => v < min ? min : v > max ? max : v;

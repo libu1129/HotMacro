@@ -40,7 +40,7 @@ namespace HotMacro.Services
             _icon.Icon = runningCount > 0 ? _running : _idle;
             _stopAll.Enabled = runningCount > 0;
             string t = string.IsNullOrEmpty(tooltip) ? "HotMacro" : tooltip;
-            _icon.Text = t.Length > 63 ? t.Substring(0, 62) + "…" : t; // 알림 영역 글은 63자까지
+            _icon.Text = t.Length > 63 ? HotMacro.Model.TextCut.Head(t, 62) + "…" : t; // 알림 영역 글은 63자까지
         }
 
         private static Icon MakeRunningIcon(Icon baseIcon)

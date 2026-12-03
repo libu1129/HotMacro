@@ -31,10 +31,12 @@ namespace HotMacro.Tests
             T.Run("설정: 없는 값은 기본값, 모르는 값은 무시", SettingsDefaults);
             T.Run("설정 파일: 저장·.bak·깨진 파일 복구", SettingsStoreFiles);
             T.Run("설정 파일: 더 새 판이 만든 파일은 원본을 남김", SettingsNewerVersion);
+            T.Run("설정 파일: 모양이 틀린 값은 기본값으로 바꾸되 알리고 원본을 남김", SettingsPartialProblems);
+            T.Run("글자 한도에서 이모지를 반으로 가르지 않음", TextLimitKeepsSurrogates);
             T.Run("한 번만 실행: 두 번째 실행은 앞 실행이 창을 불러왔다는 알림을 받고 끝남", SingleInstanceHandshake);
 
             Console.WriteLine("[실행기(가짜 입력)]");
-            T.Run("왼쪽 클릭 5번·10ms 간격", RunClickCount);
+            T.RunTimed("왼쪽 클릭 5번·10ms 간격", RunClickCount);
             T.Run("정한 좌표 더블클릭 + 커서 되돌리기는 한 묶음", RunFixedDoubleReturn);
             T.Run("시작할 때 커서 위치에 고정", RunStartPoint);
             T.Run("키 조합 순서(Ctrl+C)", RunKeyCombo);
@@ -45,19 +47,20 @@ namespace HotMacro.Tests
             T.Run("입력 실패면 오류로 멈춤", RunSendError);
             T.Run("일부만 들어갔으면 들어간 것 중 아직 눌린 것만 뗌(글자 포함)", PartialSendRelease);
             T.Run("동작이 없으면 오류", RunEmpty);
-            T.Run("수식키를 뗄 때까지 기다림", RunWaitModifiers);
-            T.Run("단계별 기다림", RunPerStepDelay);
-            T.Run("1ms 간격 1000번에 오차가 쌓이지 않음", RunNoDrift);
+            T.RunTimed("수식키를 뗄 때까지 기다림", RunWaitModifiers);
+            T.RunTimed("단계별 기다림", RunPerStepDelay);
+            T.RunTimed("1ms 간격 1000번에 오차가 쌓이지 않음", RunNoDrift);
             T.Run("다른 매크로가 문을 쥐었다 놓아도 클릭이 붙지 않음", RunGateNoBurst);
+            T.Run("키를 누르고 있는 동안에도 다른 매크로는 계속 돎", RunKeyHoldDoesNotBlock);
             T.Run("시작 자리 클릭 뒤 지금 커서로 되돌리기", RunStartPointReturn);
-            T.Run("무한 반복을 멈춤", RunInfiniteStop);
+            T.RunTimed("무한 반복을 멈춤", RunInfiniteStop);
             T.Run("두 매크로 동시: 한 단계씩 섞이지 않음", RunConcurrentGate);
             T.Run("실행 중 편집은 돌던 실행에 영향 없음", RunSnapshot);
 
             Console.WriteLine("[윈도우 경계]");
             T.Run("정규화 좌표 변환이 같은 픽셀로 돌아옴", AbsoluteMapping);
             T.Run("세션 0: SendInput은 오류 5(구조체 크기 문제 아님)", Session0SendInput);
-            T.Run("정밀 대기 오차", WaiterPrecision);
+            T.RunTimed("정밀 대기 오차", WaiterPrecision);
         }
 
         // ---------------- 모델·글자 ----------------
@@ -519,6 +522,59 @@ namespace HotMacro.Tests
             T.Eq(2, sink.Sent.Count, "두 번 보내고 멈춤");
         }
 
+        private static void SettingsPartialProblems()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "HotMacroTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var store = new SettingsStore(Path.Combine(dir, "settings.json"));
+                File.WriteAllText(store.FilePath,
+                    "{\"version\":1,\"stopAllHotkey\":\"Pause\",\"macros\":[{\"name\":\"A\",\"hotkey\":\"Hyper+F1\",\"intervalMs\":\"빠르게\"," +
+                    "\"steps\":[{\"kind\":\"Jump\"},{\"kind\":\"Click\",\"clicks\":2},5]},\"x\"]}");
+                var s = store.Load(out string notice);
+                T.Eq(1, s.Macros.Count, "객체인 매크로만");
+                var m = s.Macros[0];
+                T.True(m.Hotkey.IsEmpty, "알 수 없는 단축키는 없음으로");
+                T.Eq(2, m.Steps.Count, "객체인 단계만");
+                T.Eq(StepKind.Click, m.Steps[0].Kind, "모르는 종류는 클릭으로");
+                T.True(notice != null && notice.Contains("5개") && notice.Contains("hotkey=") && notice.Contains("partial"), "알림: " + notice);
+                T.True(Directory.GetFiles(dir, "settings.partial-*.json").Length == 1, "원본 사본을 남김");
+                store.Load(out string again);
+                T.True(again != null && Directory.GetFiles(dir, "settings.partial-*.json").Length == 1, "고치지 않고 다시 읽어도 같은 사본을 또 만들지 않음");
+
+                // 정상 파일은 알림이 없다(없는 값·null은 문제가 아님)
+                File.WriteAllText(store.FilePath, SettingsSerializer.ToJson(SettingsFor()));
+                store.Load(out string notice2);
+                T.True(notice2 == null, "정상 파일은 알림 없음: " + notice2);
+                File.WriteAllText(store.FilePath, "{\"version\":1,\"macros\":[{\"name\":\"B\",\"steps\":[{\"kind\":\"Click\",\"delayMs\":null}]}]}");
+                store.Load(out string notice3);
+                T.True(notice3 == null, "빠진 값·null은 문제 아님: " + notice3);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch (IOException) { }
+            }
+        }
+
+        private static AppSettings SettingsFor()
+        {
+            var s = AppSettings.CreateDefault();
+            s.Macros[0].Steps.Add(new MacroStep { Kind = StepKind.Key, Key = new KeyCombo(KeyMods.Ctrl, 0x43) });
+            s.Macros[0].Steps.Add(new MacroStep { Kind = StepKind.Text, Text = "가😀" });
+            return s;
+        }
+
+        private static void TextLimitKeepsSurrogates()
+        {
+            var st = new MacroStep { Kind = StepKind.Text, Text = new string('a', MacroStep.MaxTextLength - 1) + "😀" };
+            T.Eq(MacroStep.MaxTextLength - 1, st.Text.Length, "쌍이 한도에 걸치면 둘 다 뺌");
+            T.True(!char.IsHighSurrogate(st.Text[st.Text.Length - 1]), "반쪽 이모지가 남지 않음");
+            st.Text = new string('b', MacroStep.MaxTextLength - 2) + "😀";
+            T.Eq(MacroStep.MaxTextLength, st.Text.Length, "한도 안이면 그대로");
+            T.Eq("ab…", TextCut.Head("ab😀", 3) + "…", "요약 자르기도 쌍을 가르지 않음");
+        }
+
         private static void SingleInstanceHandshake()
         {
             using (var first = SingleInstance.Acquire(0))
@@ -619,7 +675,7 @@ namespace HotMacro.Tests
         {
             var sink = new FakeSink();
             var b = OneStep(new MacroStep(), 20, RepeatMode.Count, 8);
-            var a = OneStep(new MacroStep { Kind = StepKind.Key, Key = new KeyCombo(KeyMods.None, 0x41), HoldMs = 150 });
+            var a = OneStep(new MacroStep { HoldMs = 150 }); // 마우스 누르고 있기는 끌기가 되지 않게 문을 쥔다
             var rb = new MacroRun(b, sink, false);
             rb.Start();
             Thread.Sleep(25);
@@ -632,6 +688,53 @@ namespace HotMacro.Tests
             var gaps = times.Zip(times.Skip(1), (x, y) => y - x).ToList();
             T.True(gaps.Max() >= 100, $"문을 기다린 틈이 있어야 함(최대 틈 {gaps.Max():F0}ms)");
             T.True(gaps.Min() >= 17, $"클릭 사이가 간격(20ms)보다 크게 줄지 않아야 함: 가장 짧은 틈 {gaps.Min():F1}ms · 전체 {string.Join(", ", gaps.Select(g => g.ToString("F0")))}");
+        }
+
+        private static void RunKeyHoldDoesNotBlock()
+        {
+            // 부하에 흔들리지 않게: 누르고 있기를 넉넉히 두고, 눌린 것을 본 뒤에 다른 매크로를 띄운다.
+            var sink = new FakeSink();
+            var a = OneStep(new MacroStep { Kind = StepKind.Key, Key = new KeyCombo(KeyMods.None, 0x57), HoldMs = 1000 }); // W 누르고 있기
+            var b = OneStep(new MacroStep(), 20, RepeatMode.Count, 3);
+            var ra = new MacroRun(a, sink, false);
+            ra.Start();
+            T.True(WaitSent(sink, "kd(0x57)", 3000), "W를 누름");
+            var rb = new MacroRun(b, sink, false);
+            rb.Start();
+            T.True(ra.WaitForExit(5000) && rb.WaitForExit(5000), "둘 다 끝남");
+            List<(double ms, string s)> log;
+            lock (sink) log = sink.Sent.Select(x => (x.ms, x.batch.ToString())).ToList();
+            double down = log.First(x => x.s == "kd(0x57)").ms, up = log.First(x => x.s == "ku(0x57)").ms;
+            var clicks = log.Where(x => x.s == "down(Left) up(Left)").Select(x => x.ms).ToList();
+            T.Eq(3, clicks.Count, "클릭 3번");
+            T.True(clicks.Any(c => c > down && c < up), $"W를 누르고 있는 동안({down:F0}~{up:F0}ms)에도 클릭이 들어감: {string.Join(", ", clicks.Select(c => c.ToString("F0")))}");
+            T.True(up - down >= 950, $"누르고 있기 시간은 그대로({up - down:F0}ms)");
+
+            // Shift가 든 누르고 있기는 다른 매크로의 입력에 섞이지 않게 문을 쥔다
+            var sink2 = new FakeSink();
+            var a2 = OneStep(new MacroStep { Kind = StepKind.Key, Key = new KeyCombo(KeyMods.Shift, 0x57), HoldMs = 300 });
+            var b2 = OneStep(new MacroStep(), 20, RepeatMode.Count, 3);
+            var ra2 = new MacroRun(a2, sink2, false);
+            ra2.Start();
+            T.True(WaitSent(sink2, "kd(0x10) kd(0x57)", 3000), "Shift+W를 누름");
+            var rb2 = new MacroRun(b2, sink2, false);
+            rb2.Start();
+            T.True(ra2.WaitForExit(5000) && rb2.WaitForExit(5000), "둘 다 끝남(수식키)");
+            List<(double ms, string s)> log2;
+            lock (sink2) log2 = sink2.Sent.Select(x => (x.ms, x.batch.ToString())).ToList();
+            double up2 = log2.First(x => x.s.StartsWith("ku(0x57)")).ms;
+            T.True(log2.Where(x => x.s == "down(Left) up(Left)").All(x => x.ms >= up2), "Shift+W를 뗀 뒤에야 클릭");
+        }
+
+        private static bool WaitSent(FakeSink sink, string batch, int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (sink.HasSent(batch)) return true;
+                Thread.Sleep(5);
+            }
+            return false;
         }
 
         private static void RunStartPointReturn()

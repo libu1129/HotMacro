@@ -30,7 +30,7 @@ namespace HotMacro.Tests
             if (ui) UiTests.RunAll(outDir, args.Contains("--aero2"));
 
             Console.WriteLine();
-            Console.WriteLine($"통과 {T.Passed} · 실패 {T.Failures.Count}");
+            Console.WriteLine($"통과 {T.Passed} · 실패 {T.Failures.Count}" + (T.PassedOnRetry > 0 ? $" · 시간 시험 {T.PassedOnRetry}개는 다시 해서 통과(부하)" : ""));
             foreach (var f in T.Failures) Console.WriteLine("  - " + f);
             return T.Failures.Count == 0 ? 0 : 1;
         }

@@ -245,27 +245,55 @@ namespace HotMacro.Services
         }
     }
 
-    /// <summary>읽은 JSON 객체에서 값을 기본값·범위와 함께 꺼낸다. 없거나 모양이 다르면 기본값.</summary>
+    /// <summary>
+    /// 읽은 JSON 객체에서 값을 기본값·범위와 함께 꺼낸다. 없거나 모양이 다르면 기본값.
+    /// problems를 주면, 값이 있는데 모양이 틀려 기본값을 쓴 것을 거기에 적는다(없는 값·null은 문제로 보지 않는다).
+    /// </summary>
     internal sealed class JsonObj
     {
         private readonly Dictionary<string, object> _d;
 
-        public JsonObj(object o)
+        public JsonObj(object o, List<string> problems = null)
         {
             _d = o as Dictionary<string, object> ?? new Dictionary<string, object>();
+            Problems = problems;
         }
+
+        /// <summary>모양이 틀린 값을 적는 목록(없으면 null). 배열 안 객체를 읽을 때 넘겨준다.</summary>
+        public List<string> Problems { get; }
 
         public bool Has(string key) => _d.ContainsKey(key);
 
+        /// <summary>key의 값 v를 읽지 못해 기본값을 썼다고 적는다.</summary>
+        public void Report(string key, object v)
+        {
+            if (Problems == null) return;
+            string shown = v is string s ? "\"" + Model.TextCut.Head(s, 20) + "\"" : v is List<object> ? "[…]" : v is Dictionary<string, object> ? "{…}" : Convert.ToString(v, CultureInfo.InvariantCulture);
+            Problems.Add(key + "=" + shown);
+        }
+
+        private bool Get(string key, out object v) => _d.TryGetValue(key, out v) && v != null;
+
         public string Str(string key, string def)
-            => _d.TryGetValue(key, out var v) && v is string s ? s : def;
+        {
+            if (!Get(key, out var v)) return def;
+            if (v is string s) return s;
+            Report(key, v);
+            return def;
+        }
 
         public double Dbl(string key, double def)
-            => _d.TryGetValue(key, out var v) && v is double d && !double.IsNaN(d) && !double.IsInfinity(d) ? d : def;
+        {
+            if (!Get(key, out var v)) return def;
+            if (v is double d && !double.IsNaN(d) && !double.IsInfinity(d)) return d;
+            Report(key, v);
+            return def;
+        }
 
         public int Int(string key, int def, int min = int.MinValue, int max = int.MaxValue)
         {
-            if (!_d.TryGetValue(key, out var v) || !(v is double d) || double.IsNaN(d)) return def;
+            if (!Get(key, out var v)) return def;
+            if (!(v is double d) || double.IsNaN(d)) { Report(key, v); return def; }
             if (d < min) return min;
             if (d > max) return max;
             return (int)Math.Round(d);
@@ -273,26 +301,42 @@ namespace HotMacro.Services
 
         public int? NullableInt(string key, int min, int max)
         {
-            if (!_d.TryGetValue(key, out var v) || !(v is double d) || double.IsNaN(d)) return null;
+            if (!Get(key, out var v)) return null;
+            if (!(v is double d) || double.IsNaN(d)) { Report(key, v); return null; }
             if (d < min) return min;
             if (d > max) return max;
             return (int)Math.Round(d);
         }
 
         public bool Bool(string key, bool def)
-            => _d.TryGetValue(key, out var v) && v is bool b ? b : def;
+        {
+            if (!Get(key, out var v)) return def;
+            if (v is bool b) return b;
+            Report(key, v);
+            return def;
+        }
 
         public T Enum<T>(string key, T def) where T : struct
         {
-            var s = Str(key, null);
-            if (s != null && System.Enum.TryParse<T>(s, true, out var r) && System.Enum.IsDefined(typeof(T), r)) return r;
+            if (!Get(key, out var v)) return def;
+            if (v is string s && System.Enum.TryParse<T>(s, true, out var r) && System.Enum.IsDefined(typeof(T), r)) return r;
+            Report(key, v);
             return def;
         }
 
         public List<object> Arr(string key)
-            => _d.TryGetValue(key, out var v) && v is List<object> l ? l : new List<object>();
+        {
+            if (!Get(key, out var v)) return new List<object>();
+            if (v is List<object> l) return l;
+            Report(key, v);
+            return new List<object>();
+        }
 
         public JsonObj Obj(string key)
-            => new JsonObj(_d.TryGetValue(key, out var v) ? v : null);
+        {
+            if (!Get(key, out var v)) return new JsonObj(null, Problems);
+            if (!(v is Dictionary<string, object>)) Report(key, v);
+            return new JsonObj(v, Problems);
+        }
     }
 }

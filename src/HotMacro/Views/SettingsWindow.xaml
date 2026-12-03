@@ -28,7 +28,7 @@
                              AutomationProperties.Name="시작 전 기다리는 초" />
                 <TextBlock Text="초 뒤에 시작" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock Text="그사이 마우스를 클릭할 곳으로 옮기세요. 단축키로 켜면 바로 시작합니다." Style="{StaticResource Hint}" Margin="0,4,0,0" />
+            <TextBlock Text="그사이 마우스를 클릭할 곳으로 옮기세요. 단축키로 켜면 눌러 둔 Ctrl·Alt·Shift·Win을 떼는 대로(길어도 2초 안에) 시작합니다." Style="{StaticResource Hint}" Margin="0,4,0,0" />
 
             <TextBlock Text="단축키" Style="{StaticResource SectionLabel}" />
             <Grid>
