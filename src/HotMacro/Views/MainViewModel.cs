@@ -18,6 +18,7 @@ namespace HotMacro.Views
         bool TryPickPoint(out int x, out int y);
         bool TryGetCursor(out int x, out int y);
         void OpenSettings();
+        bool IsOnScreen(int x, int y);
     }
 
     /// <summary>주 화면의 상태와 동작.</summary>
@@ -88,6 +89,7 @@ namespace HotMacro.Views
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasStep));
                 OnPropertyChanged(nameof(KeyConflictText));
+                OnPropertyChanged(nameof(PositionWarningText));
             }
         }
 
@@ -95,7 +97,26 @@ namespace HotMacro.Views
         {
             if (e.PropertyName == nameof(MacroStep.Key) || e.PropertyName == nameof(MacroStep.Kind))
                 OnPropertyChanged(nameof(KeyConflictText));
+            if (e.PropertyName == nameof(MacroStep.X) || e.PropertyName == nameof(MacroStep.Y)
+                || e.PropertyName == nameof(MacroStep.Position) || e.PropertyName == nameof(MacroStep.Kind))
+                OnPropertyChanged(nameof(PositionWarningText));
         }
+
+        /// <summary>고른 동작의 정한 좌표가 지금 어느 모니터에도 없으면 그 경고(실행하면 그 동작은 건너뛴다).</summary>
+        public string PositionWarningText
+        {
+            get
+            {
+                var s = _selectedStep;
+                if (s == null || s.Position != PositionMode.Fixed || _host == null) return null;
+                if (s.Kind != StepKind.Click && s.Kind != StepKind.Wheel && s.Kind != StepKind.Move) return null;
+                return _host.IsOnScreen(s.X, s.Y) ? null
+                    : "⚠ 지금 어느 화면에도 없는 좌표입니다(모니터 구성이 바뀌었을 수 있음). 이대로면 이 동작은 건너뜁니다.";
+            }
+        }
+
+        /// <summary>모니터 구성이 바뀌었다.</summary>
+        public void RefreshPositionWarning() => OnPropertyChanged(nameof(PositionWarningText));
 
         /// <summary>
         /// 고른 '키' 동작의 키가 HotMacro 단축키와 같으면 그 경고. 매크로가 보낸 키도 단축키로 잡혀

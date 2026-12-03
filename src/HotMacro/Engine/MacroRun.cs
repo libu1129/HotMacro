@@ -31,6 +31,7 @@ namespace HotMacro.Engine
         private long _passes;
         private long _actions;
         private int _skippedOwnWindow;
+        private int _skippedOffScreen;
         private int _startX;
         private int _startY;
         private long _sentAt; // 이번 단계에서 처음 입력을 보낸 시각(0이면 아직)
@@ -52,6 +53,7 @@ namespace HotMacro.Engine
         public long Passes => Interlocked.Read(ref _passes);
         public long Actions => Interlocked.Read(ref _actions);
         public int SkippedOwnWindow => Volatile.Read(ref _skippedOwnWindow);
+        public int SkippedOffScreen => Volatile.Read(ref _skippedOffScreen);
         public RunEnd EndReason { get; private set; }
         public string ErrorMessage { get; private set; }
         public bool IsFinished => _done.IsSet;
@@ -177,6 +179,17 @@ namespace HotMacro.Engine
             }
         }
 
+        /// <summary>
+        /// 정한 자리가 어느 모니터에도 없으면 건너뛴다. 그대로 보내면 윈도우가 화면 가장자리로 눌러 붙여
+        /// 엉뚱한 곳(창 닫기 단추 등)을 누르게 된다.
+        /// </summary>
+        private bool OffScreen(bool hasTarget, int tx, int ty)
+        {
+            if (!hasTarget || _sink.IsOnScreen(tx, ty)) return false;
+            Interlocked.Increment(ref _skippedOffScreen);
+            return true;
+        }
+
         /// <summary>클릭할 곳이 이 프로그램의 창이면 건너뛴다(자기 버튼을 계속 누르는 사고 방지).</summary>
         private bool LandsOnOwnWindow(bool hasTarget, int tx, int ty)
         {
@@ -190,6 +203,7 @@ namespace HotMacro.Engine
         private void DoClick(MacroStep step, PreciseWaiter waiter, CancellationToken ct)
         {
             bool hasTarget = TryTarget(step, out int tx, out int ty);
+            if (OffScreen(hasTarget, tx, ty)) return;
             if (LandsOnOwnWindow(hasTarget, tx, ty)) return;
 
             var button = step.Button;
@@ -235,6 +249,7 @@ namespace HotMacro.Engine
         private void DoMove(MacroStep step, CancellationToken ct)
         {
             if (!TryTarget(step, out int tx, out int ty)) return;
+            if (OffScreen(true, tx, ty)) return;
             Enter(ct);
             try { _sink.Send(new InputBatch().MoveTo(tx, ty)); }
             finally { InputGate.Release(); }
@@ -243,6 +258,7 @@ namespace HotMacro.Engine
         private void DoWheel(MacroStep step, CancellationToken ct)
         {
             bool hasTarget = TryTarget(step, out int tx, out int ty);
+            if (OffScreen(hasTarget, tx, ty)) return;
             if (LandsOnOwnWindow(hasTarget, tx, ty)) return;
 
             Enter(ct);

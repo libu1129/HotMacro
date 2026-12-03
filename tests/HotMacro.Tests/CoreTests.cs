@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Windows.Threading;
 using HotMacro.Engine;
 using HotMacro.Model;
 using HotMacro.Services;
@@ -33,6 +34,26 @@ namespace HotMacro.Tests
             T.Run("설정 파일: 더 새 판이 만든 파일은 원본을 남김", SettingsNewerVersion);
             T.Run("설정 파일: 모양이 틀린 값은 기본값으로 바꾸되 알리고 원본을 남김", SettingsPartialProblems);
             T.Run("글자 한도에서 이모지를 반으로 가르지 않음", TextLimitKeepsSurrogates);
+            T.Run("설정 파일: 잠깐 잠기면 다시 읽고, 끝내 못 읽고 사본도 못 남기면 덮어쓰지 않음", SettingsLockedFile);
+            T.Run("창: 저장 위치가 모니터 사이 빈 곳이면 옮김(제목 줄 판정)", () =>
+            {
+                // 왼쪽 2560x1440, 오른쪽 1920x1080을 위로 맞춰 둔 배치: 오른쪽 아래(2560~4480, 1080~1440)는 빈 곳
+                Func<int, int, bool> on = (x, y) => (x >= 0 && x < 2560 && y >= 0 && y < 1440) || (x >= 2560 && x < 4480 && y >= 0 && y < 1080);
+                T.True(Views.MainWindow.TitleBarReachable(100, 100, 1000, on), "왼쪽 모니터 안");
+                T.True(!Views.MainWindow.TitleBarReachable(3000, 1200, 3900, on), "빈 곳");
+                T.True(Views.MainWindow.TitleBarReachable(2000, 1200, 2900, on), "제목 줄 왼쪽이 왼쪽 모니터에 걸침");
+                T.True(Views.MainWindow.TitleBarReachable(2400, 1200, 3300, on) == true, "왼쪽 끝 근처 점이 왼쪽 모니터 안(2480)");
+                T.True(!Views.MainWindow.TitleBarReachable(-2000, 100, -1100, on), "모니터 밖 왼쪽");
+            });
+            T.Run("창: 저장 위치가 어느 모니터에도 없으면 보이기 전에 옮기고, 최대화는 그 뒤에 건다(실제 창)", WindowPlaceOnScreen);
+            T.Run("매크로 순서 바꾸기는 지운 것으로 보지 않음(돌던 매크로를 멈추지 않음)", MacroListChanges);
+            T.Run("창: 최대화한 채 최소화하고 끝내도 최대화를 기억", () =>
+            {
+                T.True(Views.MainWindow.KeepMaximized(System.Windows.WindowState.Minimized, true), "최소화 중이면 앞서 저장한 값(최대화)");
+                T.True(!Views.MainWindow.KeepMaximized(System.Windows.WindowState.Minimized, false), "최소화 중이면 앞서 저장한 값(보통)");
+                T.True(Views.MainWindow.KeepMaximized(System.Windows.WindowState.Maximized, false), "최대화");
+                T.True(!Views.MainWindow.KeepMaximized(System.Windows.WindowState.Normal, true), "보통");
+            });
             T.Run("한 번만 실행: 두 번째 실행은 앞 실행이 창을 불러왔다는 알림을 받고 끝남", SingleInstanceHandshake);
 
             Console.WriteLine("[실행기(가짜 입력)]");
@@ -45,6 +66,7 @@ namespace HotMacro.Tests
             T.Run("누르고 있는 중 멈추면 떼고 끝남", RunHoldCancel);
             T.Run("자기 창 위 클릭·키는 건너뜀", RunOwnWindowSkip);
             T.Run("입력 실패면 오류로 멈춤", RunSendError);
+            T.Run("어느 화면에도 없는 정한 좌표는 누르지 않고 센다", RunOffScreenSkip);
             T.Run("일부만 들어갔으면 들어간 것 중 아직 눌린 것만 뗌(글자 포함)", PartialSendRelease);
             T.Run("동작이 없으면 오류", RunEmpty);
             T.RunTimed("수식키를 뗄 때까지 기다림", RunWaitModifiers);
@@ -56,6 +78,9 @@ namespace HotMacro.Tests
             T.RunTimed("무한 반복을 멈춤", RunInfiniteStop);
             T.Run("두 매크로 동시: 한 단계씩 섞이지 않음", RunConcurrentGate);
             T.Run("실행 중 편집은 돌던 실행에 영향 없음", RunSnapshot);
+            T.Run("시작·멈춤 관리: 단축키로 켜고 다시 눌러 멈추면 쉼 상태로", ControllerToggle);
+            T.Run("시작·멈춤 관리: 창 버튼 카운트다운 중 멈추면 시작하지 않음", ControllerCountdownStop);
+            T.Run("시작·멈춤 관리: 화면 밖 건너뜀이 결과 글에 남음", ControllerOffScreenResult);
 
             Console.WriteLine("[윈도우 경계]");
             T.Run("정규화 좌표 변환이 같은 픽셀로 돌아옴", AbsoluteMapping);
@@ -341,6 +366,10 @@ namespace HotMacro.Tests
                 T.True(notice != null && notice.Contains("바로 전 저장본"), "깨지면 .bak을 읽고 알림: " + notice);
                 T.Eq("로그인 반복", recovered.Macros[0].Name, ".bak 내용");
                 T.True(Directory.GetFiles(dir, "settings.broken-*.json").Length == 1, "깨진 파일 보관");
+                byte[] odd = { 0xEF, 0xBB, 0xBF, (byte)'{', 0xFF, 0xFE, (byte)'x' };
+                File.WriteAllBytes(path, odd);
+                store.Load(out notice);
+                T.True(Directory.GetFiles(dir, "settings.broken-*.json").Any(f => File.ReadAllBytes(f).SequenceEqual(odd)), "깨진 원본은 바이트 그대로 보관(BOM·잘못된 UTF-8 포함)");
 
                 File.WriteAllText(path, "{ 또 깨짐");
                 File.WriteAllText(store.BackupPath, "도 깨짐");
@@ -567,12 +596,122 @@ namespace HotMacro.Tests
 
         private static void TextLimitKeepsSurrogates()
         {
+            T.Eq("abc", TextCut.Head("abc\uD83D", 100), "한도 안이어도 끝의 낱 앞 반쪽은 뗌(글 칸이 쌍 가운데서 자른 경우)");
+            T.Eq("abc", new MacroStep { Kind = StepKind.Text, Text = "abc\uD83D" }.Text, "글자 동작도 같음");
             var st = new MacroStep { Kind = StepKind.Text, Text = new string('a', MacroStep.MaxTextLength - 1) + "😀" };
             T.Eq(MacroStep.MaxTextLength - 1, st.Text.Length, "쌍이 한도에 걸치면 둘 다 뺌");
             T.True(!char.IsHighSurrogate(st.Text[st.Text.Length - 1]), "반쪽 이모지가 남지 않음");
             st.Text = new string('b', MacroStep.MaxTextLength - 2) + "😀";
             T.Eq(MacroStep.MaxTextLength, st.Text.Length, "한도 안이면 그대로");
             T.Eq("ab…", TextCut.Head("ab😀", 3) + "…", "요약 자르기도 쌍을 가르지 않음");
+        }
+
+        private static void MacroListChanges()
+        {
+            var a = new Macro { Name = "가" };
+            var b = new Macro { Name = "나" };
+            var c = new Macro { Name = "다" };
+            var list = new System.Collections.ObjectModel.ObservableCollection<Macro> { a, b, c };
+            var removed = new List<string>();
+            var added = new List<string>();
+            list.CollectionChanged += (s, e) =>
+            {
+                removed.AddRange(Views.MainWindow.RemovedMacros(e).Select(m => m.Name));
+                added.AddRange(Views.MainWindow.AddedMacros(e).Select(m => m.Name));
+            };
+
+            list.Move(2, 0); // ▲를 두 번 누른 것과 같은 한 칸 넘는 이동도 Move 하나
+            T.Eq("", string.Join(",", removed) + string.Join(",", added), "순서 바꾸기는 빠지거나 든 것 없음");
+
+            list.Remove(b);
+            T.Eq("나", string.Join(",", removed), "지우기");
+            list.Add(new Macro { Name = "라" });
+            T.Eq("라", string.Join(",", added), "더하기");
+            removed.Clear(); added.Clear();
+            list[0] = new Macro { Name = "마" };
+            T.Eq("다", string.Join(",", removed), "바꿔 끼우면 옛것은 빠짐");
+            T.Eq("마", string.Join(",", added), "새것은 듦");
+        }
+
+        private static void WindowPlaceOnScreen()
+        {
+            var work = System.Windows.SystemParameters.WorkArea;
+            System.Windows.Window Open(double left, double top, bool maximize)
+            {
+                var w = new System.Windows.Window
+                {
+                    Width = 400, Height = 300, ShowInTaskbar = false,
+                    WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = left, Top = top,
+                };
+                w.SourceInitialized += (s, e) => Views.MainWindow.PlaceOnScreen(w, maximize, Win32InputSink.OnAnyMonitor);
+                w.Show();
+                return w;
+            }
+            bool InWork(System.Windows.Rect r) => r.Left >= work.Left && r.Top >= work.Top && r.Left < work.Right && r.Top < work.Bottom;
+
+            var a = Open(30000, 30000, true); // 어느 모니터에도 없는 자리 + 최대화
+            try
+            {
+                T.Eq(System.Windows.WindowState.Maximized, a.WindowState, "최대화로 뜸");
+                T.True(InWork(a.RestoreBounds), "복원 위치를 작업 영역 안으로 옮김: " + a.RestoreBounds);
+                a.WindowState = System.Windows.WindowState.Normal;
+                T.True(InWork(new System.Windows.Rect(a.Left, a.Top, a.Width, a.Height)), $"복원하면 보이는 자리: {a.Left},{a.Top}");
+            }
+            finally { a.Close(); }
+
+            var b = Open(work.Left + 20, work.Top + 30, false); // 보이는 자리는 그대로
+            try
+            {
+                T.Eq(System.Windows.WindowState.Normal, b.WindowState, "보통");
+                T.True(Math.Abs(b.Left - (work.Left + 20)) < 1 && Math.Abs(b.Top - (work.Top + 30)) < 1, $"옮기지 않음: {b.Left},{b.Top}");
+            }
+            finally { b.Close(); }
+        }
+
+        private static void SettingsLockedFile()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "HotMacroTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var store = new SettingsStore(Path.Combine(dir, "settings.json"));
+                string original = SettingsSerializer.ToJson(SettingsFor());
+                File.WriteAllText(store.FilePath, original);
+
+                // 잠깐(약 0.15초) 잠긴 파일은 기다렸다 다시 읽는다
+                var brief = new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None);
+                var release = new Thread(() => { Thread.Sleep(150); brief.Dispose(); });
+                release.Start();
+                var s = store.Load(out string notice);
+                release.Join();
+                T.True(notice == null && s.Macros.Count == 1 && !store.ProtectingOriginal, "다시 읽어 정상으로: " + notice);
+
+                // 끝내 못 읽고 사본도 못 남기면 이번 실행에서는 덮어쓰지 않는다
+                var store2 = new SettingsStore(store.FilePath);
+                using (new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    store2.Load(out string notice2);
+                    T.True(store2.ProtectingOriginal && notice2 != null && notice2.Contains("저장하지 않습니다"), "원본을 지킴: " + notice2);
+                    T.Throws<IOException>(() => store2.Save(AppSettings.CreateDefault()), "저장을 막음");
+                }
+                T.Eq(original, File.ReadAllText(store.FilePath), "원본 그대로");
+                T.True(Directory.GetFiles(dir, "settings.broken-*.json").Length == 0, "남겼다고 하지 않은 사본이 없음");
+
+                // 같은 길이의 옛 사본 하나가 잠겨 있어도 새 사본은 남긴다(원본 보호로 빠지지 않음)
+                File.WriteAllText(store.FilePath, "{ broken!");
+                string oldCopy = Path.Combine(dir, "settings.broken-20000101-000000.json");
+                File.WriteAllText(oldCopy, "{ BROKEN!");
+                using (new FileStream(oldCopy, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    var store3 = new SettingsStore(store.FilePath);
+                    store3.Load(out string notice3);
+                    T.True(!store3.ProtectingOriginal && notice3 != null && notice3.Contains("남겼습니다"), "옛 사본이 잠겨도 새 사본: " + notice3);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch (IOException) { }
+            }
         }
 
         private static void SingleInstanceHandshake()
@@ -619,6 +758,26 @@ namespace HotMacro.Tests
             T.Eq("char(가)", Ups(text, 1), "글자 누름만 들어감");
             T.Eq("char(나)", Ups(text, 3), "둘째 글자 누름까지");
             T.True(Win32InputSink.StillPressed(text, 1).Actions[0].B == 1, "글자는 뗌(B=1)으로 보낸다");
+        }
+
+        private static void RunOffScreenSkip()
+        {
+            var sink = new FakeSink { OnScreen = (x, y) => x < 1920 };
+            var m = OneStep(new MacroStep { Position = PositionMode.Fixed, X = 3000, Y = 10 }, 5, RepeatMode.Count, 3);
+            m.Steps.Add(new MacroStep { Kind = StepKind.Wheel, Position = PositionMode.Fixed, X = 3000, Y = 10 });
+            m.Steps.Add(new MacroStep { Kind = StepKind.Move, Position = PositionMode.Fixed, X = 3000, Y = 10 });
+            m.Steps.Add(new MacroStep { Position = PositionMode.Fixed, X = 100, Y = 10 });
+            var run = RunToEnd(m, sink);
+            T.Eq(RunEnd.Completed, run.EndReason, "끝 까닭");
+            T.Eq(9, run.SkippedOffScreen, "화면 밖 클릭·휠·이동 3번씩");
+            T.Eq("move(100,10) down(Left) up(Left) | move(100,10) down(Left) up(Left) | move(100,10) down(Left) up(Left)", sink.All(), "화면 안 클릭만 보냄");
+
+            // 시작 자리 고정도 같고(실행 중 그 모니터가 빠진 경우), 화면 밖이면 자기 창 검사까지 가지 않는다
+            var sink2 = new FakeSink { CursorX = 3000, CursorY = 10, OnScreen = (x, y) => x < 1920, OwnWindowAt = (x, y) => true };
+            var run2 = RunToEnd(OneStep(new MacroStep { Position = PositionMode.StartPoint }, 5, RepeatMode.Count, 2), sink2);
+            T.Eq(2, run2.SkippedOffScreen, "시작 자리가 화면 밖");
+            T.Eq(0, run2.SkippedOwnWindow, "자기 창으로 세지 않음");
+            T.Eq("", sink2.All(), "보낸 것 없음");
         }
 
         private static void RunEmpty()
@@ -737,13 +896,66 @@ namespace HotMacro.Tests
             return false;
         }
 
+        private static void PumpUntil(Func<bool> done, int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (!done() && sw.ElapsedMilliseconds < timeoutMs)
+            {
+                var frame = new DispatcherFrame();
+                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+                Dispatcher.PushFrame(frame);
+                Thread.Sleep(10);
+            }
+        }
+
+        private static void ControllerToggle()
+        {
+            var sink = new FakeSink();
+            var rc = new RunController(() => sink, Dispatcher.CurrentDispatcher, false);
+            var m = OneStep(new MacroStep(), 5, RepeatMode.UntilStopped);
+            m.Name = "시험";
+            rc.ToggleFromHotkey(m);
+            T.Eq(RunState.Running, m.State, "켜짐");
+            PumpUntil(() => sink.HasSent("down(Left) up(Left)"), 2000);
+            rc.ToggleFromHotkey(m);
+            PumpUntil(() => m.State == RunState.Idle, 3000);
+            T.Eq(RunState.Idle, m.State, "다시 누르면 쉼");
+            T.True(!rc.AnyActive, "돌고 있는 것 없음");
+            T.True(!string.IsNullOrEmpty(m.LastResult), "결과 글: " + m.LastResult);
+        }
+
+        private static void ControllerCountdownStop()
+        {
+            var sink = new FakeSink();
+            var rc = new RunController(() => sink, Dispatcher.CurrentDispatcher, false);
+            var m = OneStep(new MacroStep(), 5, RepeatMode.Count, 3);
+            rc.ToggleFromWindow(m, 1);
+            T.Eq(RunState.CountingDown, m.State, "카운트다운");
+            rc.Stop(m);
+            T.Eq(RunState.Idle, m.State, "멈춤");
+            PumpUntil(() => false, 1300); // 카운트다운이 끝났을 시각을 지나도
+            T.Eq(RunState.Idle, m.State, "시작하지 않음");
+            T.Eq("", sink.All(), "보낸 것 없음");
+        }
+
+        private static void ControllerOffScreenResult()
+        {
+            var sink = new FakeSink { OnScreen = (x, y) => false };
+            var rc = new RunController(() => sink, Dispatcher.CurrentDispatcher, false);
+            var m = OneStep(new MacroStep { Position = PositionMode.Fixed, X = 5000, Y = 5 }, 5, RepeatMode.Count, 2);
+            rc.ToggleFromHotkey(m);
+            PumpUntil(() => m.State == RunState.Idle, 3000);
+            T.True(m.LastResult != null && m.LastResult.Contains("화면 밖 좌표라 2번 건너뜀"), "결과 글: " + m.LastResult);
+        }
+
         private static void RunStartPointReturn()
         {
             var sink = new FakeSink { CursorX = 50, CursorY = 60 };
-            var m = OneStep(new MacroStep { Position = PositionMode.StartPoint, ReturnCursor = true }, 40, RepeatMode.Count, 2);
+            var m = OneStep(new MacroStep { Position = PositionMode.StartPoint, ReturnCursor = true }, 250, RepeatMode.Count, 2);
             var run = new MacroRun(m, sink, false);
             run.Start();
-            Thread.Sleep(15);
+            // 첫 클릭이 끝난 것을 본 뒤 옮긴다(잠 시간에 기대면 부하 때 둘째 클릭보다 늦을 수 있다)
+            T.True(WaitSent(sink, "move(50,60) down(Left) up(Left) move(50,60)", 2000), "첫 클릭");
             sink.CursorX = 300; sink.CursorY = 300; // 사용자가 마우스를 옮김
             T.True(run.WaitForExit(3000), "끝남");
             var all = sink.Batches();

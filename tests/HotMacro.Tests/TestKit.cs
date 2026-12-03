@@ -106,9 +106,12 @@ namespace HotMacro.Tests
         public Func<int, int, bool> OwnWindowAt = (x, y) => false;
         public bool OwnForeground;
         public Func<bool> ModifiersDown = () => false;
+        public Func<int, int, bool> OnScreen = (x, y) => true;
         public int FailOnSendNumber = -1; // n번째 Send에서 실패(1부터)
         public int SendDelayMs;           // 보내는 데 걸리는 척하는 시간(겹침 시험용)
         public int MaxConcurrentSends;
+
+        public bool IsOnScreen(int x, int y) => OnScreen(x, y);
 
         /// <summary>실행 중에도 안전하게: 이 묶음을 보낸 적이 있나.</summary>
         public bool HasSent(string batch)

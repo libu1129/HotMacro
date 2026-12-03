@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Threading;
 using HotMacro.Engine;
 using HotMacro.Model;
+using HotMacro.Native;
 using HotMacro.Services;
 using Microsoft.Win32;
 
@@ -29,6 +30,7 @@ namespace HotMacro.Views
         private bool _capturing;
         private bool _exiting;
         private bool _trayHintShown;
+        private bool _startMaximized; // 위치를 확인한 뒤 OnSourceInitialized에서 건다
         private string _stopAllProblem;
 
         public MainWindow(SettingsStore store, AppSettings settings, string loadNotice, SingleInstance single)
@@ -77,6 +79,7 @@ namespace HotMacro.Views
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
+            PlaceOnScreen(this, _startMaximized, Win32InputSink.OnAnyMonitor);
             _hotkeys = new HotkeyManager();
             bool highRes;
             using (var w = new PreciseWaiter()) highRes = w.IsHighResolution;
@@ -100,6 +103,7 @@ namespace HotMacro.Views
             RefreshHotkeys();
             UpdateRunningIndicators();
             SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             _single?.ListenForActivation(() => Dispatcher.BeginInvoke(new Action(() =>
             {
                 ShowFromTray();
@@ -139,6 +143,7 @@ namespace HotMacro.Views
         protected override void OnClosed(EventArgs e)
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             _runs?.Shutdown();
             _hotkeys?.Dispose();
             _tray?.Dispose();
@@ -207,7 +212,37 @@ namespace HotMacro.Views
             {
                 WindowStartupLocation = WindowStartupLocation.CenterScreen;
             }
-            if (_settings.WindowMaximized) WindowState = WindowState.Maximized;
+            // 최대화는 창이 만들어진 뒤(OnSourceInitialized) 위치를 확인하고 건다. 미리 걸면 그때 창 사각형이 이미
+            // 최대화 사각형이라 복원 위치가 모니터 사이 빈 곳인지 알 수 없다(.NET 4.8 WPF에서 확인).
+            _startMaximized = _settings.WindowMaximized;
+        }
+
+        /// <summary>
+        /// 창이 만들어졌지만 아직 보이기 전(OnSourceInitialized)에 부른다. 저장한 위치가 모니터들을 감싼 사각형 안이지만
+        /// 어느 모니터에도 없는 빈 곳(크기가 다른 모니터를 나란히 둔 경우 등)이면 주 모니터 작업 영역 가운데로 옮기고,
+        /// 그다음에 최대화를 건다.
+        /// </summary>
+        internal static void PlaceOnScreen(Window w, bool maximize, Func<int, int, bool> onScreen)
+        {
+            if (w.WindowStartupLocation == WindowStartupLocation.Manual)
+            {
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var r)
+                    && !TitleBarReachable(r.Left, r.Top, r.Right, onScreen))
+                {
+                    var work = SystemParameters.WorkArea;
+                    w.Left = work.Left + Math.Max(0, (work.Width - w.Width) / 2);
+                    w.Top = work.Top + Math.Max(0, (work.Height - w.Height) / 2);
+                }
+            }
+            if (maximize) w.WindowState = WindowState.Maximized;
+        }
+
+        /// <summary>창 사각형(화면 픽셀)의 제목 줄 왼쪽 근처나 가운데 중 한 점이라도 모니터 안이면 끌어 옮길 수 있다.</summary>
+        internal static bool TitleBarReachable(int left, int top, int right, Func<int, int, bool> onScreen)
+        {
+            int y = top + 10;
+            return onScreen(left + 80, y) || onScreen(left + (right - left) / 2, y);
         }
 
         private void SavePlacement()
@@ -220,8 +255,12 @@ namespace HotMacro.Views
                 _settings.WindowWidth = r.Width;
                 _settings.WindowHeight = r.Height;
             }
-            _settings.WindowMaximized = WindowState == WindowState.Maximized;
+            _settings.WindowMaximized = KeepMaximized(WindowState, _settings.WindowMaximized);
         }
+
+        /// <summary>최소화 중에는 최대화였는지 알 수 없으므로 앞서 저장한 값을 그대로 둔다(최대화한 채 최소화하고 끝내도 다음에 최대화로).</summary>
+        internal static bool KeepMaximized(WindowState state, bool saved)
+            => state == WindowState.Minimized ? saved : state == WindowState.Maximized;
 
         // ---------------- 단축키 ----------------
 
@@ -241,22 +280,32 @@ namespace HotMacro.Views
 
         private void OnMacrosChanged(object sender, NotifyCollectionChangedEventArgs e)
         {
-            if (e.OldItems != null)
-                foreach (Macro m in e.OldItems)
-                {
-                    Unwatch(m);
-                    _runs?.Stop(m); // 지운 매크로가 계속 돌지 않게
-                }
-            if (e.NewItems != null)
-                foreach (Macro m in e.NewItems) Watch(m);
+            foreach (var m in RemovedMacros(e))
+            {
+                Unwatch(m);
+                _runs?.Stop(m); // 지운 매크로가 계속 돌지 않게
+            }
+            foreach (var m in AddedMacros(e)) Watch(m);
             if (e.Action == NotifyCollectionChangedAction.Reset)
             {
                 _runs?.StopAll();
                 foreach (var m in _watched.ToList()) Unwatch(m);
                 foreach (var m in _settings.Macros) Watch(m);
             }
-            if (e.Action != NotifyCollectionChangedAction.Move) RefreshHotkeys();
+            // 겹친 단축키는 목록 앞의 매크로가 가지므로 순서만 바뀌어도 다시 건다(돌던 매크로는 그대로).
+            RefreshHotkeys();
         }
+
+        /// <summary>
+        /// 목록에서 빠진 매크로. 순서 바꾸기(▲▼)는 Move로 오는데 OldItems·NewItems에 그 매크로가 그대로 들어 있으므로
+        /// 빠진 것으로 보면 안 된다(돌던 매크로가 멈췄다).
+        /// </summary>
+        internal static IEnumerable<Macro> RemovedMacros(NotifyCollectionChangedEventArgs e)
+            => e.Action == NotifyCollectionChangedAction.Move || e.OldItems == null ? Enumerable.Empty<Macro>() : e.OldItems.Cast<Macro>();
+
+        /// <summary>목록에 새로 든 매크로(순서 바꾸기는 빼고).</summary>
+        internal static IEnumerable<Macro> AddedMacros(NotifyCollectionChangedEventArgs e)
+            => e.Action == NotifyCollectionChangedAction.Move || e.NewItems == null ? Enumerable.Empty<Macro>() : e.NewItems.Cast<Macro>();
 
         private void Watch(Macro m)
         {
@@ -377,6 +426,12 @@ namespace HotMacro.Views
                 _tray.SetState(n, n > 0 ? "HotMacro · 실행 중: " + names : "HotMacro · 대기 중");
             }
         }
+
+        // 모니터를 빼거나 배치를 바꾸면 정한 좌표가 화면 밖이 될 수 있다: 고른 동작의 경고를 다시 계산한다.
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+            => Dispatcher.BeginInvoke(new Action(() => _vm?.RefreshPositionWarning()));
+
+        public bool IsOnScreen(int x, int y) => Win32InputSink.OnAnyMonitor(x, y);
 
         private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
         {

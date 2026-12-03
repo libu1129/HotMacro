@@ -413,7 +413,7 @@
                                                 <StackPanel Grid.Column="1">
                                                     <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True" MaxLength="10000"
                                                              TextWrapping="Wrap" Height="88" VerticalContentAlignment="Top" AutomationProperties.Name="보낼 글자" />
-                                                    <TextBlock Text="한글·기호도 그대로 들어갑니다.&#x0a;줄바꿈은 Enter 키로 보냅니다." Style="{StaticResource Hint}" Margin="0,5,0,0" />
+                                                    <TextBlock Text="한글·기호도 그대로 들어갑니다.&#x0a;줄바꿈은 Enter 키로 보냅니다.&#x0a;비밀번호는 넣지 마세요(설정에 그대로 저장됩니다)." Style="{StaticResource Hint}" Margin="0,5,0,0" />
                                                 </StackPanel>
                                             </Grid>
 
@@ -453,6 +453,9 @@
                                                         <TextBlock Text="Y" VerticalAlignment="Center" Margin="10,0,5,0" Foreground="{StaticResource MutedBrush}" />
                                                         <c:NumberBox Width="64" Minimum="-100000" Maximum="100000" Value="{Binding Y}" AutomationProperties.Name="Y 좌표" />
                                                     </StackPanel>
+                                                    <TextBlock Text="{Binding DataContext.PositionWarningText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                               Visibility="{Binding DataContext.PositionWarningText, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NotEmptyVis}}"
+                                                               Foreground="{StaticResource WarnBrush}" TextWrapping="Wrap" Margin="20,5,0,0" />
                                                     <CheckBox Content="누른 뒤 커서를 원래 자리로" IsChecked="{Binding ReturnCursor}" Margin="0,8,0,0"
                                                               IsEnabled="{Binding HasTargetPosition}"
                                                               Visibility="{Binding Kind, Converter={StaticResource EnumVis}, ConverterParameter='Click,Wheel'}"

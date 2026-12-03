@@ -19,6 +19,9 @@ namespace HotMacro.Engine
 
         /// <summary>Ctrl·Alt·Shift·Win 중 하나라도 눌려 있는가.</summary>
         bool AnyModifierDown();
+
+        /// <summary>그 자리(물리 픽셀)가 어느 모니터 안인가. 모니터를 빼는 등으로 구성이 바뀌면 정한 좌표가 밖이 될 수 있다.</summary>
+        bool IsOnScreen(int x, int y);
     }
 
     /// <summary>입력을 보내지 못했다(화면 잠금, 보안 화면, 권한 등).</summary>

@@ -121,6 +121,11 @@ namespace HotMacro.Engine
             return pid == OwnProcessId;
         }
 
+        public bool IsOnScreen(int x, int y) => OnAnyMonitor(x, y);
+
+        /// <summary>이 화면 좌표(픽셀)가 어느 모니터 안인가. 모니터들을 감싼 사각형 안이어도 모니터 사이 빈 곳이면 거짓.</summary>
+        public static bool OnAnyMonitor(int x, int y) => MonitorFromPoint(new POINT { X = x, Y = y }, 0 /*MONITOR_DEFAULTTONULL*/) != IntPtr.Zero;
+
         public bool AnyModifierDown()
         {
             return IsDown(0x10) || IsDown(0x11) || IsDown(0x12) || IsDown(0x5B) || IsDown(0x5C);
@@ -233,6 +238,9 @@ namespace HotMacro.Engine
 
         [DllImport("user32.dll")]
         private static extern IntPtr WindowFromPoint(POINT p);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT p, uint flags);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();

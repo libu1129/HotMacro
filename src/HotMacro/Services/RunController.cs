@@ -148,6 +148,8 @@ namespace HotMacro.Services
             }
             if (run.SkippedOwnWindow > 0)
                 text += $" · HotMacro 창 위라서 {run.SkippedOwnWindow:N0}번 건너뜀";
+            if (run.SkippedOffScreen > 0)
+                text += $" · 화면 밖 좌표라 {run.SkippedOffScreen:N0}번 건너뜀(모니터 구성이 바뀌었는지 보세요)";
             m.LastResult = text;
             Notify?.Invoke(m, (run.EndReason == RunEnd.Error ? "⚠ " : "■ ") + $"{m.Name} · " + text, good);
 

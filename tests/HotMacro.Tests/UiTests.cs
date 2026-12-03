@@ -31,6 +31,8 @@ namespace HotMacro.Tests
             public bool TryPickPoint(out int x, out int y) { x = y = 0; return false; }
             public bool TryGetCursor(out int x, out int y) { x = 640; y = 360; return true; }
             public void OpenSettings() { }
+            public Func<int, int, bool> OnScreen = (x, y) => true;
+            public bool IsOnScreen(int x, int y) => OnScreen(x, y);
         }
 
         public static void RunAll(string outDir, bool aero2)
@@ -50,6 +52,7 @@ namespace HotMacro.Tests
             {
                 ("1-main-click", vm => Select(vm, 1, 0), 1060, 690),
                 ("2-step-key", vm => Select(vm, 1, 2), 1060, 690),
+                ("1b-click-offscreen", vm => { Select(vm, 1, 0); vm.SelectedStep.X = 99999; }, 1060, 690),
                 ("2b-step-key-conflict", vm => { Select(vm, 1, 2); vm.SelectedStep.Key = new KeyCombo(KeyMods.None, 0x75); }, 1060, 690),
                 ("3-step-text", vm => Select(vm, 1, 1), 1060, 690),
                 ("4-step-wheel-problem", vm => Select(vm, 2, 0), 1060, 690),
@@ -66,7 +69,7 @@ namespace HotMacro.Tests
             {
                 T.Run("그림 " + shot.name, () =>
                 {
-                    var vm = new MainViewModel(SampleSettings(), new NullHost());
+                    var vm = new MainViewModel(SampleSettings(), new NullHost { OnScreen = (x, y) => x < 50000 });
                     var view = new MainView();
                     // 창 없이 그리면 같은 이름의 라디오 묶음이 다른 화면과 한 묶음이 되므로 화면마다 이름을 달리한다.
                     UniquifyRadioGroups(view, shot.name);
@@ -86,6 +89,30 @@ namespace HotMacro.Tests
                     CheckRadioGroups(view);
                 });
             }
+
+            T.Run("정한 좌표가 어느 화면에도 없으면 경고", () =>
+            {
+                var host = new NullHost { OnScreen = (x, y) => x < 3000 };
+                var vm = new MainViewModel(SampleSettings(), host);
+                Select(vm, 1, 0);
+                var st = vm.SelectedStep;
+                st.Position = PositionMode.Fixed;
+                st.X = 100; st.Y = 100;
+                T.True(vm.PositionWarningText == null, "화면 안이면 없음");
+                string seen = null;
+                vm.PropertyChanged += (s, e) => { if (e.PropertyName == nameof(MainViewModel.PositionWarningText)) seen = vm.PositionWarningText; };
+                st.X = 5000;
+                T.True(seen != null && seen.Contains("건너뜁니다"), "화면 밖으로 바꾸면 경고: " + seen);
+                st.Kind = StepKind.Wheel;
+                T.True(vm.PositionWarningText != null, "휠도 경고");
+                st.Kind = StepKind.Move;
+                T.True(vm.PositionWarningText != null, "이동도 경고");
+                st.Kind = StepKind.Key;
+                T.True(vm.PositionWarningText == null, "키는 좌표를 안 씀");
+                st.Kind = StepKind.Click;
+                st.Position = PositionMode.Current;
+                T.True(vm.PositionWarningText == null, "정한 좌표가 아니면 없음");
+            });
 
             T.Run("보낼 키가 HotMacro 단축키와 같으면 경고", () =>
             {

@@ -45,6 +45,7 @@ namespace HotMacro.Tests
             public bool IsOwnWindowAt(int x, int y) => false;
             public bool IsOwnWindowForeground() => false;
             public bool AnyModifierDown() => _inner.AnyModifierDown();
+            public bool IsOnScreen(int x, int y) => _inner.IsOnScreen(x, y);
         }
 
         public static int Run(string outDir)
