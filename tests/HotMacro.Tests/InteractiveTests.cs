@@ -31,6 +31,8 @@ namespace HotMacro.Tests
         private static TextBox _box;
         private static IntPtr _hwnd;
         private static int _clicks, _doubles, _rights, _wheel;
+        private static Timer _watchdog;
+        private const int WatchdogMs = 150_000;
 
         /// <summary>자기 창 막기를 끈 실제 입력 장치(시험 창이 같은 프로세스라서).</summary>
         private sealed class TestSink : IInputSink
@@ -62,6 +64,8 @@ namespace HotMacro.Tests
                 }
                 SystemTweaks.OptOutOfPowerThrottling();
 
+                // 예약 작업을 손으로 시작하면 작업의 실행 시간 제한이 듣지 않는다. 시험이 스스로 시간을 잰다.
+                _watchdog = new Timer(_ => TimeOut(resultPath), null, WatchdogMs, Timeout.Infinite);
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 BuildWindow();
                 _win.ContentRendered += (s, e) => new Thread(() => Sequence(outDir)) { IsBackground = true }.Start();
@@ -78,8 +82,39 @@ namespace HotMacro.Tests
             }
             finally
             {
+                _watchdog?.Dispose();
                 File.WriteAllText(resultPath, Log.ToString(), new UTF8Encoding(false));
             }
+        }
+
+        /// <summary>시간 초과: 눌린 수식키를 떼고 결과를 쓴 뒤 프로세스를 끝낸다. 띄운 실제 앱은 작업 개체로 함께 끝난다.</summary>
+        private static void TimeOut(string resultPath)
+        {
+            Check("시간 안에 끝남", false, $"{WatchdogMs / 1000}초를 넘겨 강제로 끝냄");
+            foreach (int pid in new[] { _appPid, _app2Pid })
+            {
+                if (pid == 0) continue;
+                try { Process.GetProcessById(pid).Kill(); }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+            ReleaseModifiers();
+            try { File.WriteAllText(resultPath, Log.ToString(), new UTF8Encoding(false)); } catch (IOException) { }
+            Environment.Exit(5);
+        }
+
+        private static readonly int[] ModifierVks = { 0x10, 0x11, 0x12 };
+
+        private static List<int> ModifiersDown() => ModifierVks.Where(vk => (GetAsyncKeyState(vk) & 0x8000) != 0).ToList();
+
+        private static void ReleaseModifiers()
+        {
+            var down = ModifiersDown();
+            if (down.Count == 0) return;
+            var b = new InputBatch();
+            foreach (int vk in down) b.KeyUp(vk);
+            try { new Win32InputSink().Send(b); } catch (InputException) { }
         }
 
         private static void Line(string s)
@@ -127,7 +162,7 @@ namespace HotMacro.Tests
             _button.PreviewMouseWheel += (s, e) => _wheel += e.Delta;
             _box = new TextBox { Height = 110, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10), FontSize = 14 };
             var panel = new StackPanel();
-            panel.Children.Add(new TextBlock { Text = "HotMacro 대화형 시험 중입니다. 마우스·키보드를 건드리지 마세요(20초쯤).", Margin = new Thickness(10), TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock { Text = "HotMacro 대화형 시험 중입니다. 마우스·키보드를 건드리지 마세요(1분쯤).", Margin = new Thickness(10), TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(_button);
             panel.Children.Add(_box);
             _win = new Window
@@ -148,11 +183,16 @@ namespace HotMacro.Tests
 
         private static Point CenterOf(FrameworkElement el) => Ui(() => el.PointToScreen(new Point(el.ActualWidth / 2, el.ActualHeight / 2)));
 
-        private static bool OursAt(Point p)
+        private static bool OursAt(Point p) => OwnerAt(p) != "다른 창";
+
+        /// <summary>그 자리 맨 위 창의 주인: 시험 창 / HotMacro(시험이 띄운 실제 앱의 창·알림) / 다른 창.</summary>
+        private static string OwnerAt(Point p)
         {
             IntPtr h = WindowFromPoint(new POINT { X = (int)p.X, Y = (int)p.Y });
             GetWindowThreadProcessId(h, out uint pid);
-            return pid == (uint)Process.GetCurrentProcess().Id;
+            if (pid == (uint)Process.GetCurrentProcess().Id) return "시험 창";
+            if (_appPid != 0 && pid == (uint)_appPid) return "HotMacro";
+            return "다른 창";
         }
 
         /// <summary>보내기 직전 안전 확인: 클릭 자리가 시험 창이고, 키·글자는 시험 창이 앞에 있어야 한다. 아니면 그만둔다.</summary>
@@ -322,8 +362,8 @@ namespace HotMacro.Tests
                 }
                 Ui(() => _win.WindowState = WindowState.Normal);
 
-                // 10. 실제 앱을 휴대 모드로 띄워 화면 찍기
-                CaptureRealApp(outDir);
+                // 10. 실제 앱 전체 흐름: 휴대 모드로 띄운 HotMacro가 단축키로 이 시험 창(다른 프로세스)에 입력을 보내는지
+                AppFlow(outDir);
             }
             catch (AbortException ex)
             {
@@ -340,53 +380,559 @@ namespace HotMacro.Tests
             }
         }
 
-        private static void CaptureRealApp(string outDir)
+        // ---------------- 실제 앱 전체 흐름 ----------------
+
+        private static readonly KeyCombo KeyCount = new KeyCombo(KeyMods.Ctrl | KeyMods.Shift, 0x75);  // Ctrl+Shift+F6
+        private static readonly KeyCombo KeyToggle = new KeyCombo(KeyMods.Ctrl | KeyMods.Shift, 0x76); // Ctrl+Shift+F7
+        private static readonly KeyCombo KeyText = new KeyCombo(KeyMods.Ctrl | KeyMods.Shift, 0x78);   // Ctrl+Shift+F9
+        private static readonly KeyCombo KeyDouble = new KeyCombo(KeyMods.Alt, 0x79);                  // Alt+F10
+        private static readonly KeyCombo KeyStopAll = new KeyCombo(KeyMods.None, 0x13);                // Pause
+        private const string TypedText = "끝까지 시험 😀";
+        private static int _appPid;  // 시험이 띄운 실제 앱
+        private static int _app2Pid; // 두 번째 실행
+
+        private static int Clicks() => Ui(() => _clicks);
+        private static int Doubles() => Ui(() => _doubles);
+
+        private static bool WaitFor(Func<bool> cond, int timeoutMs)
         {
-            if (Process.GetProcessesByName("HotMacro").Any(p => p.SessionId == Process.GetCurrentProcess().SessionId))
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
             {
-                Line("     (이미 HotMacro가 돌고 있어 실제 앱 화면 찍기는 건너뜀)");
-                return;
+                if (cond()) return true;
+                Thread.Sleep(50);
             }
+            return cond();
+        }
+
+        private static void Park(Point p)
+        {
+            SetCursorPos((int)p.X, (int)p.Y);
+            Thread.Sleep(80);
+        }
+
+        private static bool ForegroundIsOurs()
+        {
+            GetWindowThreadProcessId(GetForegroundWindow(), out uint pid);
+            return pid == (uint)Process.GetCurrentProcess().Id || (_appPid != 0 && pid == (uint)_appPid);
+        }
+
+        /// <summary>단축키를 주입한다. holdModsMs만큼 수식키를 누른 채로 두었다가 뗀다(사람이 누르는 것처럼).</summary>
+        private static void Inject(KeyCombo k, Point mustBeOurs, int holdModsMs = 0)
+        {
+            if (WhyNotSafe() is string why) throw new AbortException("화면 상태가 바뀜: " + why);
+            if (!OursAt(mustBeOurs)) throw new AbortException("매크로가 누를 자리에 시험 창이 아닌 창이 있어 그만둠");
+            // 수식키 누름·뗌은 앞 창으로 간다. 앞 창이 사용자 창이면 보내지 않는다(전환 중 잠깐 비는 것은 기다림).
+            if (!WaitFor(ForegroundIsOurs, 600)) throw new AbortException("앞 창이 시험 창·HotMacro가 아니어서 단축키를 보내지 않고 그만둠");
+            var mods = new List<int>();
+            if (k.Has(KeyMods.Ctrl)) mods.Add(0x11);
+            if (k.Has(KeyMods.Alt)) mods.Add(0x12);
+            if (k.Has(KeyMods.Shift)) mods.Add(0x10);
+            var down = new InputBatch();
+            foreach (int m in mods) down.KeyDown(m);
+            down.KeyDown(k.Vk).KeyUp(k.Vk);
+            var up = new InputBatch();
+            for (int i = mods.Count - 1; i >= 0; i--) up.KeyUp(mods[i]);
+            var sink = new Win32InputSink();
+            if (holdModsMs <= 0 || up.Count == 0)
+            {
+                foreach (var a in up.Actions) down.Actions.Add(a);
+                sink.Send(down);
+            }
+            else
+            {
+                sink.Send(down);
+                Thread.Sleep(holdModsMs);
+                sink.Send(up);
+            }
+        }
+
+        private static Macro E2EMacro(string name, KeyCombo key, int count, int intervalMs, params MacroStep[] steps)
+        {
+            var m = new Macro { Name = name, Hotkey = key, Repeat = RepeatMode.Count, RepeatCount = count, IntervalMs = intervalMs };
+            foreach (var st in steps) m.Steps.Add(st);
+            return m;
+        }
+
+        private static MacroStep ClickAt(Point p, int clicks = 1, bool returnCursor = false)
+            => new MacroStep { Kind = StepKind.Click, Position = PositionMode.Fixed, X = (int)p.X, Y = (int)p.Y, ClickCount = clicks, ReturnCursor = returnCursor };
+
+        /// <summary>아무 입력 없이 기다리기만 하는 단계(현재 위치로 이동은 보내는 것이 없다).</summary>
+        private static MacroStep WaitStep(int ms) => new MacroStep { Kind = StepKind.Move, Position = PositionMode.Current, DelayMs = ms };
+
+        private static string ForegroundName(MenuProbe probe)
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == _hwnd) return "시험 창";
+            if (probe != null && fg == probe.Handle) return "메뉴 확인 창";
+            GetWindowThreadProcessId(fg, out uint pid);
+            return _appPid != 0 && pid == (uint)_appPid ? "HotMacro 창" : "다른 창";
+        }
+
+        private static void AppFlow(string outDir)
+        {
+            int sid = Process.GetCurrentProcess().SessionId;
+            foreach (var old in Process.GetProcessesByName("HotMacro").Where(x => x.SessionId == sid))
+            {
+                string path = null;
+                try { path = old.MainModule?.FileName; } catch (System.ComponentModel.Win32Exception) { } catch (InvalidOperationException) { }
+                if (path != null && path.IndexOf(@"\HotMacroInteractive-", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    old.Kill();
+                    old.WaitForExit(3000);
+                    Line("     (지난 시험에서 남은 시험용 HotMacro를 끝냄)");
+                }
+                else
+                {
+                    Check("앱 전체 흐름 시험 수행", false, "사용자의 HotMacro가 돌고 있어 건너뜀");
+                    return;
+                }
+            }
+            foreach (string oldDir in Directory.GetDirectories(Path.GetTempPath(), "HotMacroInteractive-*"))
+            {
+                try { Directory.Delete(oldDir, true); Line("     (지난 시험의 임시 폴더를 지움)"); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            Ui(() => { _win.WindowState = WindowState.Normal; _win.Activate(); });
+            Thread.Sleep(400);
+            var btn = CenterOf(_button);
+            var box = CenterOf(_box);
+            if (!OursAt(btn) || !OursAt(box)) throw new AbortException("시험 창 자리가 가려져 앱 시험을 그만둠");
+            var parkCover = new Point(btn.X - 40, btn.Y - 30); // 알림(커서 +18,+22)이 단추 가운데를 덮는 자리
+            var parkClear = new Point(btn.X + 40, btn.Y + 20); // 알림이 단추·글 칸 가운데를 덮지 않는 자리
+
+            // 휴대 모드 설정: 매크로 넷, 모두 횟수가 정해져 있어 멈춤이 안 돼도 스스로 그친다(가장 긴 것 10초).
+            var settings = new AppSettings
+            {
+                ShowToasts = true,
+                StartDelaySec = 0,
+                MinimizeToTray = true,
+                Topmost = false,
+                StopAllHotkey = KeyStopAll,
+            };
+            settings.WindowLeft = 20;
+            settings.WindowTop = 20;
+            settings.Macros.Add(E2EMacro("E2E 횟수", KeyCount, 3, 80, WaitStep(300), ClickAt(btn, returnCursor: true)));
+            settings.Macros.Add(E2EMacro("E2E 켜고 끄기", KeyToggle, 200, 50, ClickAt(btn, returnCursor: true)));
+            settings.Macros.Add(E2EMacro("E2E 글자", KeyText, 1, 300, ClickAt(box), new MacroStep { Kind = StepKind.Text, Text = TypedText }));
+            settings.Macros.Add(E2EMacro("E2E 더블클릭", KeyDouble, 1, 100, WaitStep(700), ClickAt(btn, 2)));
+
             string src = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "HotMacro.exe");
             string dir = Path.Combine(Path.GetTempPath(), "HotMacroInteractive-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(dir);
             string exe = Path.Combine(dir, "HotMacro.exe");
-            File.Copy(src, exe);
-            File.WriteAllText(Path.Combine(dir, SettingsStore.PortableFileName), SettingsSerializer.ToJson(UiTests.SampleSettings()), new UTF8Encoding(false));
-
-            var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = dir });
-            try
+            string settingsPath = Path.Combine(dir, SettingsStore.PortableFileName);
+            Process p = null, p2 = null;
+            MenuProbe probe = null;
+            using (var job = new KillOnCloseJob())
             {
-                IntPtr h = IntPtr.Zero;
-                for (int i = 0; i < 100 && h == IntPtr.Zero; i++) { Thread.Sleep(100); p.Refresh(); h = p.MainWindowHandle; }
-                Check("실제 앱 창이 뜸(휴대 모드)", h != IntPtr.Zero, $"창 {(h == IntPtr.Zero ? "없음" : "있음")}");
-                if (h == IntPtr.Zero) return;
-                Thread.Sleep(1500);
-                GetWindowRect(h, out RECT r);
-                int w = r.Right - r.Left, hh = r.Bottom - r.Top;
-                using (var bmp = new System.Drawing.Bitmap(w, hh))
+                try
                 {
-                    using (var g = System.Drawing.Graphics.FromImage(bmp))
+                    try
                     {
-                        IntPtr dc = g.GetHdc();
-                        PrintWindow(h, dc, 2 /*PW_RENDERFULLCONTENT*/);
-                        g.ReleaseHdc(dc);
+                        GetWindowRect(_hwnd, out RECT wr);
+                        probe = new MenuProbe(wr.Right + 12, wr.Top);
                     }
-                    bmp.Save(Path.Combine(outDir, "real-app.png"), System.Drawing.Imaging.ImageFormat.Png);
-                }
-                Line($"     실제 앱 창 {w}x{hh} 찍음 → real-app.png (DPI {GetDpiForWindow(h)})");
-            }
-            finally
-            {
-                if (!p.HasExited)
-                {
+                    catch (InvalidOperationException ex)
+                    {
+                        Line("     메뉴 확인 창을 띄우지 못해 가림 키 확인은 건너뜀: " + ex.Message);
+                        probe = null;
+                    }
+
+                    File.Copy(src, exe);
+                    File.WriteAllText(settingsPath, SettingsSerializer.ToJson(settings), new UTF8Encoding(false));
+                    p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = dir });
+                    _appPid = p.Id;
+                    if (!job.Add(p)) Line("     (작업 개체에 넣지 못함: 시험이 비정상으로 끝나면 실제 앱이 남을 수 있음)");
+
+                    IntPtr h = IntPtr.Zero;
+                    for (int i = 0; i < 100 && h == IntPtr.Zero; i++) { Thread.Sleep(100); p.Refresh(); h = p.MainWindowHandle; }
+                    Check("실제 앱 창이 뜸(휴대 모드)", h != IntPtr.Zero, h == IntPtr.Zero ? "창 없음" : $"DPI {GetDpiForWindow(h)}");
+                    if (h == IntPtr.Zero) return;
+                    Thread.Sleep(1500);
+
+                    // 실제 앱이 단축키를 걸었는지: 같은 조합을 이쪽에서 걸면 '이미 다른 프로그램이 씀'이어야 한다.
+                    // 앱은 창을 보이기 전에(SourceInitialized) 단축키를 걸므로, 창이 보인 뒤 1.5초면 이쪽이 가로챌 틈은 없다.
+                    var registered = new HashSet<KeyCombo>();
+                    HotkeyManager hk = Ui(() => new HotkeyManager());
+                    try
+                    {
+                        foreach (var k in new[] { KeyCount, KeyToggle, KeyText, KeyDouble, KeyStopAll })
+                        {
+                            string err = null;
+                            bool mine = Ui(() => hk.TryRegister(k, () => { }, out err));
+                            Ui(() => hk.UnregisterAll());
+                            bool byApp = !mine && err != null && err.Contains("다른 프로그램");
+                            if (byApp) registered.Add(k);
+                            Check($"실제 앱이 단축키 {k.Display}를 걸었음", byApp, mine ? "시험 쪽에서 걸려 버림(앱이 안 걸었음)" : err);
+                        }
+                    }
+                    finally
+                    {
+                        Ui(() => hk.Dispose());
+                    }
+
+                    // A. 단축키로 시작 → 3번 뒤 스스로 멈춤. 커서를 단추 왼쪽 위에 두어 시작 알림이 클릭 자리를 덮게 한다.
+                    //    첫 단계가 0.3초 기다리므로 알림이 먼저 뜨고, 클릭은 커서를 되돌려 알림 자리가 그대로다.
+                    if (registered.Contains(KeyCount))
+                    {
+                        Park(parkCover);
+                        int c0 = Clicks();
+                        Inject(KeyCount, btn);
+                        RECT toast = default;
+                        bool toastSeen = false;
+                        var sw = Stopwatch.StartNew();
+                        while (!toastSeen && sw.ElapsedMilliseconds < 1000)
+                        {
+                            toastSeen = FindToast(_appPid, out toast);
+                            if (!toastSeen) Thread.Sleep(30);
+                        }
+                        long toastMs = sw.ElapsedMilliseconds;
+                        string atBtn = toastSeen ? OwnerAt(btn) : "-";
+                        WaitFor(() => Clicks() - c0 >= 3, 4000);
+                        Thread.Sleep(500);
+                        bool covers = toastSeen && toast.Left <= btn.X && btn.X < toast.Right && toast.Top <= btn.Y && btn.Y < toast.Bottom;
+                        Check("시작 알림이 커서 옆에 뜸", toastSeen && Math.Abs(toast.Left - ((int)parkCover.X + 18)) <= 2 && Math.Abs(toast.Top - ((int)parkCover.Y + 22)) <= 2,
+                            toastSeen ? $"알림 ({toast.Left},{toast.Top})~({toast.Right},{toast.Bottom}) · 커서 ({(int)parkCover.X},{(int)parkCover.Y})" : "1초 안에 못 찾음");
+                        Check("단축키로 시작 → 3번 뒤 스스로 멈춤", Clicks() - c0 == 3,
+                            $"클릭 +{Clicks() - c0} · 알림이 클릭 자리를 {(covers ? "덮은 채" : "덮지 않은 채")}(주입 뒤 {toastMs}ms에 보임, 첫 클릭은 약 300ms) · 그 자리 맨 위 창 판정: {atBtn}");
+                        Line($"     A 뒤 앞 창: {ForegroundName(probe)}");
+                    }
+
+                    // D. Alt가 든 단축키: Alt를 뗄 때 앞 창이 메뉴 모드에 들지 않는지(가림 키)와 더블클릭.
+                    //    대조로 Alt만 눌렀다 떼어 그 창이 메뉴 모드에 드는지 먼저 본다. 매크로는 0.7초 기다린 뒤 클릭한다.
+                    if (registered.Contains(KeyDouble))
+                    {
+                        Park(parkClear);
+                        Thread.Sleep(600);
+                        bool? menuCtl = null, menuD = null;
+                        if (probe != null && probe.Activate())
+                        {
+                            if (WhyNotSafe() is string why) throw new AbortException("화면 상태가 바뀜: " + why);
+                            if (GetForegroundWindow() != probe.Handle) throw new AbortException("Alt를 보내기 직전 앞 창이 메뉴 확인 창이 아니어서 그만둠");
+                            new Win32InputSink().Send(new InputBatch().KeyDown(0x12).KeyUp(0x12));
+                            Thread.Sleep(300);
+                            menuCtl = probe.InMenuMode();
+                            if (menuCtl == true && !probe.CancelMenu()) throw new AbortException("메뉴 확인 창의 메뉴 모드가 풀리지 않아 그만둠");
+                            if (!probe.Activate()) { Line("     (대조 뒤 메뉴 확인 창을 다시 앞으로 못 가져와 가림 키 판정은 건너뜀)"); menuCtl = null; }
+                        }
+                        else if (probe != null) Line("     (메뉴 확인 창을 앞으로 가져오지 못해 가림 키 확인은 건너뜀)");
+
+                        int d0 = Doubles(), c1 = Clicks();
+                        if (menuCtl != null && GetForegroundWindow() != probe.Handle)
+                        {
+                            Line("     (Alt+F10 주입 직전 앞 창이 메뉴 확인 창이 아니어서 가림 키 판정은 건너뜀)");
+                            menuCtl = null;
+                        }
+                        Inject(KeyDouble, btn, 150);
+                        Thread.Sleep(300);
+                        if (menuCtl != null)
+                        {
+                            if (GetForegroundWindow() != probe.Handle)
+                            {
+                                Line("     (Alt를 뗀 뒤 앞 창이 메뉴 확인 창이 아니어서 가림 키 판정은 건너뜀)");
+                                menuCtl = null;
+                            }
+                            else
+                            {
+                                menuD = probe.InMenuMode();
+                                if (menuD == true && !probe.CancelMenu()) throw new AbortException("메뉴 확인 창의 메뉴 모드가 풀리지 않아 그만둠");
+                            }
+                        }
+                        WaitFor(() => Clicks() - c1 >= 2, 3000);
+                        Thread.Sleep(400);
+                        Check("Alt+F10으로 더블클릭", Doubles() - d0 == 1 && Clicks() - c1 == 2, $"더블 +{Doubles() - d0} · 클릭 +{Clicks() - c1}");
+                        if (menuCtl == true)
+                            Check("Alt 단축키를 떼도 앞 창이 메뉴 모드에 안 듦(가림 키)", menuD == false,
+                                menuD == true ? "메뉴 모드에 듦" : "메뉴 모드 아님 · 대조(Alt만 누름)는 메뉴 모드에 듦");
+                        else if (menuCtl == false)
+                            Line("     가림 키: 대조(Alt만 누름)에서도 메뉴 모드가 안 생겨 판정하지 못함");
+                    }
+
+                    // B. 단축키로 켜고 다시 눌러 멈춤(도는 동안 커서 옆 알림·앱 창을 찍는다). 200번(10초) 전에 멈춰야 한다.
+                    bool quiet = true; // 켜고 끄기 매크로가 멈췄는지(안 멈췄으면 글자 시험을 건너뜀)
+                    if (registered.Contains(KeyToggle))
+                    {
+                        Park(parkClear);
+                        Thread.Sleep(600);
+                        int b0 = Clicks();
+                        Inject(KeyToggle, btn);
+                        Thread.Sleep(500);
+                        CaptureScreenAroundCursor(Path.Combine(outDir, "app-toast.png"));
+                        CaptureWindow(h, Path.Combine(outDir, "app-running.png"));
+                        Inject(KeyToggle, btn);
+                        Thread.Sleep(300);
+                        int b1 = Clicks();
+                        Thread.Sleep(500);
+                        int b2 = Clicks();
+                        quiet = b2 == b1;
+                        Check("단축키로 켜고 다시 눌러 멈춤", b1 - b0 >= 6 && b1 - b0 < 200 && b2 == b1,
+                            $"켠 동안 +{b1 - b0}(50ms 간격, 200번 전에 멈춰야 함) · 멈춘 뒤 +{b2 - b1}");
+
+                        // 모두 멈춤
+                        if (registered.Contains(KeyStopAll) && quiet)
+                        {
+                            Thread.Sleep(400);
+                            int e0 = Clicks();
+                            Inject(KeyToggle, btn);
+                            Thread.Sleep(400);
+                            Inject(KeyStopAll, btn);
+                            Thread.Sleep(300);
+                            int e1 = Clicks();
+                            Thread.Sleep(500);
+                            int e2 = Clicks();
+                            quiet = e2 == e1;
+                            Check("모두 멈춤(Pause)으로 멈춤", e1 - e0 >= 4 && e1 - e0 < 200 && e2 == e1, $"켠 동안 +{e1 - e0} · 멈춘 뒤 +{e2 - e1}");
+                        }
+                    }
+
+                    // 글자: 실제 앱이 이 시험 창(다른 프로세스)의 글 칸을 누르고 한글·이모지를 넣는다
+                    if (registered.Contains(KeyText) && !quiet)
+                        Line("     (켜고 끄기 매크로가 아직 돌고 있어 글자 시험은 건너뜀)");
+                    else if (registered.Contains(KeyText))
+                    {
+                        Park(parkClear);
+                        Thread.Sleep(400);
+                        Ui(() => _box.Clear());
+                        Inject(KeyText, box);
+                        WaitFor(() => Ui(() => _box.Text).Length >= TypedText.Length, 4000);
+                        Thread.Sleep(300);
+                        string got = Ui(() => _box.Text);
+                        Check("실제 앱이 다른 프로그램 창에 한글·이모지 입력", got == TypedText, $"받은 글 “{got}”");
+                    }
+
+                    // 두 번째 실행은 첫 실행을 깨우고 바로 끝난다
+                    Line($"     두 번째 실행 전 앞 창: {ForegroundName(probe)}");
+                    p2 = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = dir });
+                    _app2Pid = p2.Id;
+                    job.Add(p2);
+                    bool exited2 = p2.WaitForExit(5000);
+                    Check("두 번째 실행은 바로 끝남(한 번만 실행)", exited2 && p2.ExitCode == 0, exited2 ? $"끝남 코드 {p2.ExitCode}" : "5초 안에 안 끝남");
+                    if (!exited2) { p2.Kill(); p2.WaitForExit(3000); }
+                    bool cameForward = WaitFor(() => ForegroundName(probe) == "HotMacro 창", 1500);
+                    Check("두 번째 실행 때 기존 창이 앞 창이 됨", cameForward, $"앞 창: {ForegroundName(probe)}");
+
+                    // 창 닫기로 끝나고, 끝낼 때 설정을 저장한다
+                    DateTime beforeClose = File.GetLastWriteTimeUtc(settingsPath);
                     p.CloseMainWindow();
-                    if (!p.WaitForExit(5000)) p.Kill();
+                    bool closed = p.WaitForExit(6000);
+                    Check("창 닫기로 끝남", closed, closed ? $"끝남 코드 {p.ExitCode}" : "6초 안에 안 끝남");
+                    DateTime afterClose = File.GetLastWriteTimeUtc(settingsPath);
+                    var saved = SettingsSerializer.FromJson(File.ReadAllText(settingsPath, Encoding.UTF8));
+                    Check("끝낼 때 설정 저장", closed && afterClose > beforeClose && saved.Macros.Count == 4 && saved.Macros[1].Name == "E2E 켜고 끄기" && File.Exists(settingsPath + ".bak"),
+                        $"닫은 뒤 파일 {(afterClose > beforeClose ? "새로 씀" : "그대로")} · 매크로 {saved.Macros.Count}개 · .bak {(File.Exists(settingsPath + ".bak") ? "있음" : "없음")}");
                 }
-                string log = Path.Combine(dir, "error.log");
-                Check("실제 앱 오류 기록 없음", !File.Exists(log), File.Exists(log) ? File.ReadAllText(log) : "error.log 없음");
-                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                finally
+                {
+                    // 정상 경로라면 앱은 이미 창 닫기로 끝났다. 여기서 살아 있으면 중단·예외 경로이므로
+                    // 도는 매크로가 더 누르지 않게 곧바로 끝낸다(이 시험의 클릭·키는 한 번에 보내 눌린 채 남지 않는다).
+                    foreach (var proc in new[] { p, p2 })
+                    {
+                        if (proc == null) continue;
+                        try { if (!proc.HasExited) { proc.Kill(); proc.WaitForExit(3000); } }
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
+                    }
+                    probe?.Dispose();
+                    string log = Path.Combine(dir, "error.log");
+                    Check("실제 앱 오류 기록 없음", !File.Exists(log), File.Exists(log) ? File.ReadAllText(log) : "error.log 없음");
+                    var left = Process.GetProcessesByName("HotMacro").Select(x => x.Id).Where(id => id == _appPid || (_app2Pid != 0 && id == _app2Pid)).ToList();
+                    Check("시험용 HotMacro가 남지 않음", left.Count == 0, left.Count == 0 ? "남은 프로세스 없음" : "남음: " + string.Join(",", left));
+                    var held = ModifiersDown();
+                    Check("끝나고 눌린 수식키 없음", held.Count == 0, held.Count == 0 ? "Ctrl·Alt·Shift 모두 떼어짐" : "눌린 키: " + string.Join(",", held.Select(v => "0x" + v.ToString("X2"))));
+                    ReleaseModifiers();
+                    _appPid = 0;
+                    _app2Pid = 0;
+                    try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
             }
+        }
+
+        /// <summary>실제 앱의 커서 옆 알림(겹친·클릭이 지나가는 창)을 찾는다.</summary>
+        private static bool FindToast(int pid, out RECT rect)
+        {
+            RECT found = default;
+            bool ok = false;
+            EnumWindows((h, _) =>
+            {
+                GetWindowThreadProcessId(h, out uint wp);
+                if (wp != (uint)pid || !IsWindowVisible(h)) return true;
+                int ex = GetWindowLong(h, -20 /*GWL_EXSTYLE*/);
+                if ((ex & 0x80020) != 0x80020) return true; // WS_EX_LAYERED | WS_EX_TRANSPARENT
+                GetWindowRect(h, out found);
+                ok = true;
+                return false;
+            }, IntPtr.Zero);
+            rect = found;
+            return ok;
+        }
+
+        /// <summary>
+        /// Alt 메뉴 가림 키 확인용 보통 윈도우 창(WinForms, 자기 스레드). Alt를 눌렀다 떼면 이런 창은 메뉴 모드에 든다.
+        /// </summary>
+        private sealed class MenuProbe : IDisposable
+        {
+            private readonly Thread _thread;
+            private readonly ManualResetEventSlim _ready = new ManualResetEventSlim();
+            private System.Windows.Forms.Form _form;
+            private uint _threadId;
+
+            public MenuProbe(int x, int y)
+            {
+                _thread = new Thread(() =>
+                {
+                    _threadId = GetCurrentThreadId();
+                    _form = new System.Windows.Forms.Form
+                    {
+                        Text = "HotMacro 시험 — 메뉴 확인",
+                        StartPosition = System.Windows.Forms.FormStartPosition.Manual,
+                        Location = new System.Drawing.Point(x, y),
+                        Size = new System.Drawing.Size(320, 150),
+                        TopMost = true,
+                        ShowInTaskbar = false,
+                    };
+                    _form.Controls.Add(new System.Windows.Forms.Label
+                    {
+                        Text = "Alt 키 시험용 창입니다.",
+                        Dock = System.Windows.Forms.DockStyle.Fill,
+                        TextAlign = System.Drawing.ContentAlignment.MiddleCenter,
+                    });
+                    _form.Shown += (s, e) => { Handle = _form.Handle; _ready.Set(); };
+                    System.Windows.Forms.Application.Run(_form);
+                })
+                { IsBackground = true, Name = "메뉴 확인 창" };
+                _thread.SetApartmentState(ApartmentState.STA);
+                _thread.Start();
+                if (!_ready.Wait(5000)) throw new InvalidOperationException("5초 안에 뜨지 않음");
+            }
+
+            public IntPtr Handle { get; private set; }
+
+            public bool Activate()
+            {
+                _form.Invoke(new Action(() => _form.Activate()));
+                Thread.Sleep(200);
+                return GetForegroundWindow() == Handle;
+            }
+
+            public bool InMenuMode()
+            {
+                var gi = new GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)) };
+                return GetGUIThreadInfo(_threadId, ref gi) && (gi.flags & 0x4 /*GUI_INMENUMODE*/) != 0;
+            }
+
+            /// <summary>메뉴 모드를 푼다(WM_CANCELMODE). 풀렸으면 true.</summary>
+            public bool CancelMenu()
+            {
+                SendMessageTimeout(Handle, 0x001F /*WM_CANCELMODE*/, IntPtr.Zero, IntPtr.Zero, 0x2 /*SMTO_ABORTIFHUNG*/, 1000, out _);
+                Thread.Sleep(150);
+                return !InMenuMode();
+            }
+
+            public void Dispose()
+            {
+                try
+                {
+                    if (_form != null && !_form.IsDisposed) _form.BeginInvoke(new Action(() => _form.Close()));
+                }
+                catch (InvalidOperationException) { }
+                _thread.Join(3000);
+            }
+        }
+
+        private static void CaptureWindow(IntPtr h, string path)
+        {
+            GetWindowRect(h, out RECT r);
+            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+            if (w <= 0 || hh <= 0) return;
+            using (var bmp = new System.Drawing.Bitmap(w, hh))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    IntPtr dc = g.GetHdc();
+                    PrintWindow(h, dc, 2 /*PW_RENDERFULLCONTENT*/);
+                    g.ReleaseHdc(dc);
+                }
+                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            Line($"     실제 앱 창 {w}x{hh} 찍음 → {Path.GetFileName(path)}");
+        }
+
+        private static void CaptureScreenAroundCursor(string path)
+        {
+            new Win32InputSink().TryGetCursor(out int x, out int y);
+            var area = new System.Drawing.Rectangle(x - 60, y - 60, 560, 200);
+            using (var bmp = new System.Drawing.Bitmap(area.Width, area.Height))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size);
+                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            Line($"     커서 둘레 화면 찍음 → {Path.GetFileName(path)}");
+        }
+
+        /// <summary>이 시험 프로세스가 끝나면(강제 종료 포함) 넣어 둔 프로세스도 함께 끝나게 하는 작업 개체.</summary>
+        private sealed class KillOnCloseJob : IDisposable
+        {
+            private IntPtr _job;
+
+            public KillOnCloseJob()
+            {
+                _job = CreateJobObject(IntPtr.Zero, null);
+                var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                if (_job == IntPtr.Zero || !SetInformationJobObject(_job, 9, ref info, Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
+                    throw new InvalidOperationException("작업 개체를 만들지 못함(오류 " + Marshal.GetLastWin32Error() + ")");
+            }
+
+            /// <summary>넣었거나 이미 끝난 프로세스면 true.</summary>
+            public bool Add(Process p)
+            {
+                if (AssignProcessToJobObject(_job, p.Handle)) return true;
+                return p.HasExited;
+            }
+
+            public void Dispose()
+            {
+                if (_job != IntPtr.Zero) CloseHandle(_job); // 이때 아직 남은 프로세스는 끝난다
+                _job = IntPtr.Zero;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+            {
+                public long PerProcessUserTimeLimit;
+                public long PerJobUserTimeLimit;
+                public uint LimitFlags;
+                public UIntPtr MinimumWorkingSetSize;
+                public UIntPtr MaximumWorkingSetSize;
+                public uint ActiveProcessLimit;
+                public UIntPtr Affinity;
+                public uint PriorityClass;
+                public uint SchedulingClass;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct IO_COUNTERS
+            {
+                public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            {
+                public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+                public IO_COUNTERS IoInfo;
+                public UIntPtr ProcessMemoryLimit;
+                public UIntPtr JobMemoryLimit;
+                public UIntPtr PeakProcessMemoryUsed;
+                public UIntPtr PeakJobMemoryUsed;
+            }
+
+            [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObject(IntPtr attrs, string name);
+            [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, int len);
+            [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+            [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
         }
 
         private static string DescribeAwareness()
@@ -418,5 +964,23 @@ namespace HotMacro.Tests
         [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr h);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr h, int index, StringBuilder info, int len, out int needed);
         [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint action, uint param, ref bool value, uint winIni);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int index);
+        private delegate bool EnumWindowsProc(IntPtr h, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, int flags, int timeoutMs, out IntPtr result);
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize;
+            public uint flags;
+            public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+            public RECT rcCaret;
+        }
     }
 }
