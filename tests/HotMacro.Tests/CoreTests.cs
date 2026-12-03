@@ -354,6 +354,8 @@ namespace HotMacro.Tests
             finally
             {
                 try { Directory.Delete(dir, true); } catch (IOException) { }
+                // 비었으면 시험 전용 위 폴더(%TEMP%\HotMacroTests)도 지운다. 다른 시험이 쓰는 중이면 그대로 둔다.
+                try { Directory.Delete(Path.GetDirectoryName(dir)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -373,6 +375,8 @@ namespace HotMacro.Tests
             finally
             {
                 try { Directory.Delete(dir, true); } catch (IOException) { }
+                // 비었으면 시험 전용 위 폴더(%TEMP%\HotMacroTests)도 지운다. 다른 시험이 쓰는 중이면 그대로 둔다.
+                try { Directory.Delete(Path.GetDirectoryName(dir)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
 

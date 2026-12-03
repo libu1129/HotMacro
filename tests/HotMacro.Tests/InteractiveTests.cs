@@ -206,11 +206,12 @@ namespace HotMacro.Tests
                 var r = RunMacro(One(new MacroStep { Position = PositionMode.Fixed, X = (int)btn.X, Y = (int)btn.Y }, 5, 80), sink);
                 Check("왼쪽 클릭 5번", r.EndReason == RunEnd.Completed && Ui(() => _clicks) == 5, $"끝={r.EndReason} {r.ErrorMessage} 클릭 {Ui(() => _clicks)}");
 
-                // 2. 더블클릭
-                int c0 = Ui(() => _clicks);
+                // 2. 더블클릭: 앞 시험의 80ms 간격 클릭도 윈도우가 더블클릭으로 셀 수 있으므로 이번 단계에서 늘어난 수로 본다.
+                int c0 = Ui(() => _clicks), d0 = Ui(() => _doubles);
                 Thread.Sleep(600);
                 RunMacro(One(new MacroStep { Position = PositionMode.Fixed, X = (int)btn.X, Y = (int)btn.Y, ClickCount = 2 }), sink);
-                Check("더블클릭", Ui(() => _doubles) == 1, $"더블 {Ui(() => _doubles)} · 클릭 +{Ui(() => _clicks) - c0}");
+                int dd = Ui(() => _doubles) - d0, dc = Ui(() => _clicks) - c0;
+                Check("더블클릭", dd == 1 && dc == 2, $"더블 +{dd} · 클릭 +{dc} (앞 시험에서 이미 더블 {d0})");
 
                 // 3. 오른쪽 클릭
                 RunMacro(One(new MacroStep { Position = PositionMode.Fixed, X = (int)btn.X, Y = (int)btn.Y, Button = ClickButton.Right }), sink);
