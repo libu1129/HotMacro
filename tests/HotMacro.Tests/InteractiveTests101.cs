@@ -365,7 +365,7 @@ namespace HotMacro.Tests
 
             foreach (bool maximized in new[] { false, true })
             {
-                var settings = new AppSettings { ShowToasts = false, StartDelaySec = 0, MinimizeToTray = false, Topmost = false };
+                var settings = new AppSettings { ShowToasts = false, StartDelaySec = 0, MinimizeToTray = false, Topmost = false, UpdateCheck = false };
                 settings.WindowLeft = (target.X - 80) * dipPerPx;
                 settings.WindowTop = (target.Y - 10) * dipPerPx;
                 settings.WindowWidth = 900;

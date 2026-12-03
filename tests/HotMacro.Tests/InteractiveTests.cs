@@ -526,6 +526,7 @@ namespace HotMacro.Tests
                 MinimizeToTray = true,
                 Topmost = false,
                 StopAllHotkey = KeyStopAll,
+                UpdateCheck = false, // 처음 실행 질문 상자가 시험을 막지 않게
             };
             settings.WindowLeft = 20;
             settings.WindowTop = 20;

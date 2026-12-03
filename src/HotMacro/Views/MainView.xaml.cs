@@ -49,7 +49,15 @@ namespace HotMacro.Views
 
         private MainViewModel Vm => DataContext as MainViewModel;
 
+        /// <summary>상태 줄의 새 버전 알림에서 [업데이트]를 눌렀다.</summary>
+        public event Action UpdateRequested;
+
+        /// <summary>상태 줄의 새 버전 알림에서 '나중에'를 눌렀다.</summary>
+        public event Action UpdateDismissed;
+
         private void OnSettings(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
+        private void OnUpdate(object sender, RoutedEventArgs e) => UpdateRequested?.Invoke();
+        private void OnUpdateLater(object sender, RoutedEventArgs e) => UpdateDismissed?.Invoke();
         private void OnAddMacro(object sender, RoutedEventArgs e) => Vm?.AddMacro();
         private void OnDuplicateMacro(object sender, RoutedEventArgs e) => Vm?.DuplicateMacro();
         private void OnMacroUp(object sender, RoutedEventArgs e) => Vm?.MoveMacro(-1);

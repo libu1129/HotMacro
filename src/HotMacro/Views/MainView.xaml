@@ -522,6 +522,20 @@
                 <TextBlock DockPanel.Dock="Left" Text="{Binding SaveProblem}" Foreground="{StaticResource DangerBrush}" FontSize="12" FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis" MaxWidth="420" Margin="0,0,12,0" ToolTip="{Binding SaveProblem}"
                            Visibility="{Binding SaveProblem, Converter={StaticResource NotEmptyVis}}" />
+                <!-- 새 버전 알림: 단추가 상태 줄 높이를 늘리지 않게 위아래 여백을 당긴다 -->
+                <StackPanel x:Name="UpdateBar" DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,16,0"
+                            Visibility="{Binding UpdateNotice, Converter={StaticResource NotEmptyVis}}">
+                    <TextBlock Text="●" Foreground="{StaticResource AccentBrush}" FontSize="10" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBlock Text="{Binding UpdateNotice}" Foreground="{StaticResource TextBrush}" FontSize="12" VerticalAlignment="Center" />
+                    <Button Content="업데이트" Style="{StaticResource PrimaryButton}" FontSize="12" Padding="12,1" MinHeight="0" Margin="10,-3,0,-3"
+                            VerticalAlignment="Center" Click="OnUpdate" IsEnabled="{Binding IsUpdating, Converter={StaticResource Not}}"
+                            ToolTip="받아서 지문을 확인한 뒤 바꿔 끼우고 다시 시작합니다" />
+                    <Button Style="{StaticResource GhostButton}" FontSize="12" Padding="6,0" MinHeight="0" Margin="4,-3,0,-3" VerticalAlignment="Center"
+                            Foreground="{StaticResource MutedBrush}" Click="OnUpdateLater" AutomationProperties.Name="나중에"
+                            IsEnabled="{Binding IsUpdating, Converter={StaticResource Not}}" ToolTip="이번에는 이 알림을 숨깁니다(새 버전 확인을 켜 두었으면 다음에 HotMacro를 시작할 때 다시 알립니다)">
+                        <TextBlock Text="나중에" TextDecorations="Underline" />
+                    </Button>
+                </StackPanel>
                 <TextBlock Text="{Binding StatusMessage}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource MutedBrush}" FontSize="12"
                            ToolTip="{Binding StatusMessage}" />
             </DockPanel>

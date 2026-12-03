@@ -35,6 +35,8 @@ namespace HotMacro.Views
         private string _stopAllProblem;
         private bool _capturingKey;
         private string _saveProblem;
+        private string _updateNotice;
+        private bool _isUpdating;
 
         public MainViewModel(AppSettings settings, IMacroHost host)
         {
@@ -199,6 +201,12 @@ namespace HotMacro.Views
 
         /// <summary>설정을 저장하지 못한 까닭(없으면 null). 다음 저장이 될 때까지 상태 줄에 남는다.</summary>
         public string SaveProblem { get => _saveProblem; set => Set(ref _saveProblem, value); }
+
+        /// <summary>새 버전 알림 글(없으면 null). 상태 줄 왼쪽에 [업데이트]·나중에와 함께 보인다.</summary>
+        public string UpdateNotice { get => _updateNotice; set => Set(ref _updateNotice, value); }
+
+        /// <summary>업데이트를 받는 중(그동안 [업데이트]·나중에를 막는다).</summary>
+        public bool IsUpdating { get => _isUpdating; set => Set(ref _isUpdating, value); }
 
         public string RecordHint => Settings.RecordHotkey.IsEmpty
             ? "설정에서 위치 기록 단축키를 정하세요."

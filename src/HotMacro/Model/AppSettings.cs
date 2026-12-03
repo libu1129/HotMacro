@@ -15,6 +15,7 @@ namespace HotMacro.Model
         private KeyCombo _stopAllHotkey = new KeyCombo(KeyMods.None, 0x13); // Pause
         private KeyCombo _recordHotkey = new KeyCombo(KeyMods.None, 0x77);  // F8
         private int _startDelaySec = 3;
+        private bool? _updateCheck;
 
         public AppSettings()
         {
@@ -37,6 +38,12 @@ namespace HotMacro.Model
 
         /// <summary>창의 시작 버튼으로 시작할 때 기다리는 초(0~10).</summary>
         public int StartDelaySec { get => _startDelaySec; set { if (Set(ref _startDelaySec, MacroStep.Clamp(value, 0, 10))) Touch(); } }
+
+        /// <summary>하루 한 번 GitHub에서 새 버전을 확인할지. null이면 아직 묻지 않았다(처음 시작할 때 한 번 묻는다).</summary>
+        public bool? UpdateCheck { get => _updateCheck; set { if (Set(ref _updateCheck, value)) Touch(); } }
+
+        /// <summary>마지막으로 새 버전 확인에 성공한 때(UTC). 바꾼 뒤 MarkDirty로 저장한다.</summary>
+        public DateTime? LastUpdateCheckUtc { get; set; }
 
         // 창 위치(물리 크기가 아닌 WPF 단위). NaN이면 처음 실행.
         public double WindowLeft { get; set; } = double.NaN;

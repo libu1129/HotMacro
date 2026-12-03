@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using HotMacro.Model;
 
 namespace HotMacro.Services
@@ -21,6 +22,10 @@ namespace HotMacro.Services
                 ["stopAllHotkey"] = s.StopAllHotkey.ToStorage(),
                 ["recordHotkey"] = s.RecordHotkey.ToStorage(),
                 ["startDelaySec"] = s.StartDelaySec,
+                ["updateCheck"] = s.UpdateCheck.HasValue ? (object)s.UpdateCheck.Value : null,
+                ["lastUpdateCheck"] = s.LastUpdateCheckUtc.HasValue
+                    ? s.LastUpdateCheckUtc.Value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
+                    : null,
                 ["window"] = new Dictionary<string, object>
                 {
                     ["left"] = s.WindowLeft,
@@ -55,6 +60,8 @@ namespace HotMacro.Services
             s.StartDelaySec = o.Int("startDelaySec", s.StartDelaySec, 0, 10);
             if (o.Has("stopAllHotkey")) s.StopAllHotkey = ParseKey(o, "stopAllHotkey");
             if (o.Has("recordHotkey")) s.RecordHotkey = ParseKey(o, "recordHotkey");
+            s.UpdateCheck = o.NullableBool("updateCheck");
+            s.LastUpdateCheckUtc = ParseUtc(o, "lastUpdateCheck");
 
             var w = o.Obj("window");
             s.WindowLeft = w.Dbl("left", s.WindowLeft);
@@ -105,6 +112,17 @@ namespace HotMacro.Services
                 else if (item != null) o.Report("steps[]", item);
             }
             return m;
+        }
+
+        /// <summary>"2026-12-03T10:00:00Z" 같은 UTC 시각 글을 읽는다. 없으면 null, 모양이 틀리면 문제로 적고 null.</summary>
+        private static DateTime? ParseUtc(JsonObj o, string key)
+        {
+            string text = o.Str(key, null);
+            if (text == null) return null;
+            if (DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var t))
+                return DateTime.SpecifyKind(t, DateTimeKind.Utc);
+            o.Report(key, text);
+            return null;
         }
 
         /// <summary>단축키 글을 읽는다. 글이 있는데 알 수 없는 키면 문제로 적고 '없음'.</summary>

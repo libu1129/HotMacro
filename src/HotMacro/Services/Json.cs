@@ -316,6 +316,15 @@ namespace HotMacro.Services
             return def;
         }
 
+        /// <summary>참·거짓·null(없음) 셋 중 하나. 모양이 틀리면 문제로 적고 null.</summary>
+        public bool? NullableBool(string key)
+        {
+            if (!Get(key, out var v)) return null;
+            if (v is bool b) return b;
+            Report(key, v);
+            return null;
+        }
+
         public T Enum<T>(string key, T def) where T : struct
         {
             if (!Get(key, out var v)) return def;

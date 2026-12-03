@@ -276,6 +276,8 @@ namespace HotMacro.Tests
                 StopAllHotkey = new KeyCombo(KeyMods.Ctrl | KeyMods.Alt, 0x53),
                 RecordHotkey = new KeyCombo(KeyMods.None, 0x78),
                 StartDelaySec = 5,
+                UpdateCheck = false,
+                LastUpdateCheckUtc = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc),
             };
             s.WindowLeft = 120.5;
             s.WindowTop = 80;

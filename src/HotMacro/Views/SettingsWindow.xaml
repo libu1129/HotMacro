@@ -11,6 +11,7 @@
     <Window.Resources>
         <v:BoolVisibilityConverter x:Key="BoolVis" />
         <v:NotEmptyVisibilityConverter x:Key="NotEmptyVis" />
+        <v:InverseBoolConverter x:Key="Not" />
     </Window.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -61,6 +62,18 @@
                     Visibility="{Binding IsElevated, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
             <TextBlock Text="지금 관리자 권한으로 실행 중입니다." Foreground="{StaticResource RunBrush}" Margin="0,8,0,0"
                        Visibility="{Binding IsElevated, Converter={StaticResource BoolVis}}" />
+
+            <!-- 한 줄로: 설정 창이 작은 화면(작업 영역 높이 약 720)에서 더 길어지지 않게. 자세한 설명은 마우스를 올리면 보인다 -->
+            <TextBlock Text="업데이트" Style="{StaticResource SectionLabel}" />
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="지금 확인" Style="{StaticResource SmallButton}" Click="OnCheckUpdate" Margin="8,0,0,0"
+                        VerticalAlignment="Center" IsEnabled="{Binding IsCheckingUpdate, Converter={StaticResource Not}}"
+                        ToolTip="켜 두지 않았어도 지금 GitHub에서 최신 버전을 확인합니다" />
+                <CheckBox Content="하루 한 번 새 버전 확인(GitHub에 접속)" IsChecked="{Binding UpdateCheckOn}" VerticalAlignment="Center"
+                          ToolTip="새 버전이 있으면 창 아래에 알립니다. '업데이트'를 누를 때만 받아서, GitHub가 알려 준 지문(SHA-256)과 맞춰 본 뒤 바꿔 끼우고 다시 시작합니다." />
+            </DockPanel>
+            <TextBlock Text="{Binding UpdateStatus}" Style="{StaticResource Hint}" Margin="0,4,0,0"
+                       Visibility="{Binding UpdateStatus, Converter={StaticResource NotEmptyVis}}" />
 
             <TextBlock Text="설정 파일" Style="{StaticResource SectionLabel}" />
             <TextBlock Text="{Binding FilePathText}" Style="{StaticResource Hint}" FontSize="12.5" />

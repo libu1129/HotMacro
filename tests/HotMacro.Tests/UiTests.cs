@@ -63,6 +63,10 @@ namespace HotMacro.Tests
                 ("8-empty", vm => { vm.Settings.Macros.Clear(); vm.SelectedMacro = null; }, 1060, 690),
                 // 1366x768 125% 배율 노트북의 작업 영역(약 1093x576)
                 ("7b-small-laptop", vm => Select(vm, 1, 0), 1093, 576),
+                // 새 버전 알림(상태 줄 왼쪽): 기본 크기·가장 작은 창·받는 중
+                ("10-update-banner", vm => { Select(vm, 1, 0); vm.UpdateNotice = "새 버전(1.0.3)이 나왔습니다 · 지금 1.0.2"; }, 1060, 690),
+                ("10b-update-banner-min", vm => { Select(vm, 3, 1); vm.UpdateNotice = "새 버전(1.0.3)이 나왔습니다 · 지금 1.0.2"; }, 900, 520),
+                ("10c-updating", vm => { Select(vm, 1, 0); vm.UpdateNotice = "새 버전(1.0.3)을 받는 중…"; vm.IsUpdating = true; }, 1060, 690),
             };
 
             foreach (var shot in shots)
@@ -239,30 +243,55 @@ namespace HotMacro.Tests
                 }
             });
 
-            T.Run("그림 9-settings", () =>
+            foreach (var variant in new[]
+            {
+                (name: "9-settings", check: (bool?)null, status: (string)null),
+                (name: "9b-settings-update", check: (bool?)true, status: "GitHub가 잠시 확인을 막았습니다(호출 한도). 나중에 다시 해 보세요."),
+            })
+            {
+                T.Run("그림 " + variant.name, () =>
+                {
+                    var settings = SampleSettings();
+                    settings.UpdateCheck = variant.check;
+                    var vm = new SettingsViewModel(settings, @"C:\Users\사용자\AppData\Roaming\HotMacro\settings.json", false, false)
+                    {
+                        Problem = null,
+                        UpdateStatus = variant.status,
+                    };
+                    // 창 그대로 화면 밖에 띄우고 안쪽(글꼴 등을 창에서 물려받은 상태)을 그린다.
+                    var w = new SettingsWindow(vm) { Left = -20000, Top = -20000, ShowActivated = false };
+                    w.Show();
+                    try
+                    {
+                        var body = w.Body;
+                        double h = Math.Ceiling(body.ActualHeight + body.Margin.Top + body.Margin.Bottom);
+                        var root = (FrameworkElement)VisualTreeHelper.GetChild(w, 0);
+                        foreach (double scale in new[] { 1.0, 1.5 })
+                            Save(Render(root, root.ActualWidth, h, scale), Path.Combine(outDir, $"{variant.name}@{(int)(scale * 100)}.png"));
+                        var problems = FindClipping(body);
+                        if (problems.Count > 0) throw new Exception("잘린 요소: " + string.Join(" ; ", problems));
+                        var box = FindAll<CheckBox>(body).FirstOrDefault(c => (c.Content as string)?.Contains("새 버전 확인") == true);
+                        T.True(box != null && box.IsChecked == (variant.check == true), "확인 여부 칸이 설정과 같음(아직 안 물었으면 꺼짐)");
+                    }
+                    finally
+                    {
+                        w.Close();
+                    }
+                });
+            }
+
+            T.Run("설정 창 확인 칸: 켜고 끄면 설정이 바뀌고 저장 알림", () =>
             {
                 var settings = SampleSettings();
-                var vm = new SettingsViewModel(settings, @"C:\Users\사용자\AppData\Roaming\HotMacro\settings.json", false, false)
-                {
-                    Problem = null,
-                };
-                // 창 그대로 화면 밖에 띄우고 안쪽(글꼴 등을 창에서 물려받은 상태)을 그린다.
-                var w = new SettingsWindow(vm) { Left = -20000, Top = -20000, ShowActivated = false };
-                w.Show();
-                try
-                {
-                    var body = w.Body;
-                    double h = Math.Ceiling(body.ActualHeight + body.Margin.Top + body.Margin.Bottom);
-                    var root = (FrameworkElement)VisualTreeHelper.GetChild(w, 0);
-                    foreach (double scale in new[] { 1.0, 1.5 })
-                        Save(Render(root, root.ActualWidth, h, scale), Path.Combine(outDir, $"9-settings@{(int)(scale * 100)}.png"));
-                    var problems = FindClipping(body);
-                    if (problems.Count > 0) throw new Exception("잘린 요소: " + string.Join(" ; ", problems));
-                }
-                finally
-                {
-                    w.Close();
-                }
+                int changed = 0;
+                settings.Changed += (s, e) => changed++;
+                var vm = new SettingsViewModel(settings, @"C:\x\settings.json", false, false);
+                T.True(!vm.UpdateCheckOn, "아직 안 물음은 꺼진 것으로");
+                vm.UpdateCheckOn = true;
+                T.Eq(true, settings.UpdateCheck, "켬");
+                vm.UpdateCheckOn = false;
+                T.Eq(false, settings.UpdateCheck, "끔");
+                T.Eq(2, changed, "바꿀 때마다 저장 알림");
             });
         }
 

@@ -49,8 +49,10 @@ namespace HotMacro
             // 모니터마다 배율이 다를 때 창을 다시 그리게 한다(exe.config 없이 단일 파일로 두기 위해 코드로 켠다).
             AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges", false);
 
+            // --wait: 관리자 권한으로 다시 시작하거나 업데이트한 뒤 띄운 실행. 앞 실행이 끝나 자리가 빌 때까지 기다린다
+            // (앞 실행이 끝내며 저장 실패 상자를 띄웠을 수도 있어 넉넉히).
             bool restarted = args.Any(a => string.Equals(a, "--wait", StringComparison.OrdinalIgnoreCase));
-            using (var single = SingleInstance.Acquire(restarted ? 8000 : 0))
+            using (var single = SingleInstance.Acquire(restarted ? 30000 : 0))
             {
                 if (!single.IsFirst)
                 {
@@ -79,7 +81,9 @@ namespace HotMacro
 
                 var app = new App { LogFolder = store.FolderPath };
                 app.InitializeComponent();
-                var window = new MainWindow(store, settings, notice, single);
+                // 업데이트로 다시 시작했으면 앞 실행이 옮겨 둔 전 판 경로를 넘겨받는다(같은 폴더의 '이름.old…'만 받아들임).
+                string updatedFrom = restarted ? UpdateService.ParseUpdatedArg(args, SystemTweaks.ExePath) : null;
+                var window = new MainWindow(store, settings, notice, single, updatedFrom);
                 window.Show();
                 return app.Run();
             }

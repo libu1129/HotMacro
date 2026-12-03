@@ -27,6 +27,27 @@ namespace HotMacro.Views
         public string FilePathText => (IsPortable ? "휴대 모드 · " : "") + FilePath;
         public string VersionText => "HotMacro " + SystemTweaks.Version;
         public string Problem { get => _problem; set => Set(ref _problem, value); }
+
+        /// <summary>하루 한 번 새 버전 확인(아직 묻지 않은 상태는 꺼진 것으로 보인다).</summary>
+        public bool UpdateCheckOn
+        {
+            get => Settings.UpdateCheck == true;
+            set
+            {
+                if (Settings.UpdateCheck == value) return;
+                Settings.UpdateCheck = value;
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>'지금 확인' 옆에 보일 결과 글.</summary>
+        public string UpdateStatus { get => _updateStatus; set => Set(ref _updateStatus, value); }
+
+        /// <summary>'지금 확인' 중(단추를 막는다).</summary>
+        public bool IsCheckingUpdate { get => _checkingUpdate; set => Set(ref _checkingUpdate, value); }
+
+        private string _updateStatus;
+        private bool _checkingUpdate;
     }
 
     public partial class SettingsWindow : Window
@@ -57,7 +78,11 @@ namespace HotMacro.Views
         private void OnClearStopAll(object sender, RoutedEventArgs e) => Vm.Settings.StopAllHotkey = KeyCombo.None;
         private void OnClearRecord(object sender, RoutedEventArgs e) => Vm.Settings.RecordHotkey = KeyCombo.None;
 
+        /// <summary>'지금 확인'을 눌렀다.</summary>
+        public event Action CheckUpdateRequested;
+
         private void OnRestartElevated(object sender, RoutedEventArgs e) => RestartElevatedRequested?.Invoke();
+        private void OnCheckUpdate(object sender, RoutedEventArgs e) => CheckUpdateRequested?.Invoke();
 
         private void OnOpenFolder(object sender, RoutedEventArgs e)
         {

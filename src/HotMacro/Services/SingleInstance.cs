@@ -32,7 +32,7 @@ namespace HotMacro.Services
         public bool IsFirst => _owned;
 
         /// <summary>
-        /// 자리를 잡는다. waitMs가 0보다 크면(관리자 권한으로 다시 시작할 때) 앞 실행이 끝나기를 그만큼 기다린다.
+        /// 자리를 잡는다. waitMs가 0보다 크면(관리자 권한으로 다시 시작하거나 업데이트한 뒤) 앞 실행이 끝나기를 그만큼 기다린다.
         /// </summary>
         public static SingleInstance Acquire(int waitMs)
         {

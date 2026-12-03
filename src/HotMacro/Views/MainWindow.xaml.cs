@@ -32,32 +32,40 @@ namespace HotMacro.Views
         private bool _trayHintShown;
         private bool _startMaximized; // 위치를 확인한 뒤 OnSourceInitialized에서 건다
         private string _stopAllProblem;
+        private readonly string _updatedFrom;
 
-        public MainWindow(SettingsStore store, AppSettings settings, string loadNotice, SingleInstance single)
+        /// <param name="updatedFrom">업데이트로 다시 시작했으면 앞 실행이 옮겨 둔 전 판 경로(창을 그린 뒤 지운다), 아니면 null.</param>
+        public MainWindow(SettingsStore store, AppSettings settings, string loadNotice, SingleInstance single, string updatedFrom = null)
         {
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _single = single;
+            _updatedFrom = updatedFrom;
             InitializeComponent();
 
             _vm = new MainViewModel(settings, this);
             View.DataContext = _vm;
             View.HotkeyCaptureChanged += HotkeyCaptureChanged;
             View.SettingsRequested += OpenSettings;
-            _vm.StatusMessage = loadNotice ?? "준비됐습니다. 매크로의 단축키를 누르면 시작하고, 다시 누르면 멈춥니다.";
-            if (loadNotice != null)
+            View.UpdateRequested += () => InstallUpdate(confirmed: false);
+            View.UpdateDismissed += DismissUpdateNotice;
+            _vm.StatusMessage = loadNotice
+                ?? (updatedFrom != null ? $"업데이트했습니다 · 이제 HotMacro {SystemTweaks.Version}입니다."
+                                        : "준비됐습니다. 매크로의 단축키를 누르면 시작하고, 다시 누르면 멈춥니다.");
+            EventHandler afterFirstRender = null;
+            afterFirstRender = (s, e) =>
             {
-                // 설정 파일 문제(원본 사본 위치 포함)는 상태 줄 글이 곧 덮이므로 창이 뜬 뒤 한 번 상자로도 알린다.
-                EventHandler showOnce = null;
-                showOnce = (s, e) =>
+                ContentRendered -= afterFirstRender;
+                CleanupAfterUpdate(); // 새 판이 창을 그렸으니 전 판을 치운다
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    ContentRendered -= showOnce;
-                    Dispatcher.BeginInvoke(new Action(() =>
-                        MessageBox.Show(this, loadNotice, "HotMacro", MessageBoxButton.OK, MessageBoxImage.Information)),
-                        DispatcherPriority.ApplicationIdle);
-                };
-                ContentRendered += showOnce;
-            }
+                    if (_exiting) return;
+                    // 설정 파일 문제(원본 사본 위치 포함)는 상태 줄 글이 곧 덮이므로 창이 뜬 뒤 한 번 상자로도 알린다.
+                    if (loadNotice != null) MessageBox.Show(this, loadNotice, "HotMacro", MessageBoxButton.OK, MessageBoxImage.Information);
+                    if (!_exiting) StartUpdateChecks();
+                }), DispatcherPriority.ApplicationIdle);
+            };
+            ContentRendered += afterFirstRender;
 
             _saveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); SaveNow(); };
@@ -136,6 +144,14 @@ namespace HotMacro.Views
 
         protected override void OnClosing(CancelEventArgs e)
         {
+            if (_updateCritical)
+            {
+                // 바꿔 끼운 새 판이 살아 있는지 보는 짧은 동안(1.5초 안)에 끝나면, 새 판이 곧바로 죽었을 때 되돌릴 수 없다: 그 뒤로 미룬다.
+                e.Cancel = true;
+                _exiting = false;
+                _closeAfterUpdate = true;
+                return;
+            }
             // 숫자 칸에 쳐 놓고 Enter·Tab을 안 누른 값은 포커스를 잃을 때 반영되는데, 창을 X로 닫으면 그 알림이
             // 오지 않고 끝난다(.NET 4.8 WPF 실험). 포커스를 비워 지금 반영시킨 뒤 저장한다.
             System.Windows.Input.Keyboard.ClearFocus();
@@ -148,6 +164,7 @@ namespace HotMacro.Views
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _updateTimer?.Stop();
             _runs?.Shutdown();
             _hotkeys?.Dispose();
             _tray?.Dispose();
@@ -279,6 +296,9 @@ namespace HotMacro.Views
                 case nameof(AppSettings.RecordHotkey):
                     RefreshHotkeys();
                     break;
+                case nameof(AppSettings.UpdateCheck):
+                    UpdateCheckChanged();
+                    break;
             }
         }
 
@@ -347,7 +367,7 @@ namespace HotMacro.Views
             foreach (var m in _settings.Macros) m.HotkeyProblem = null;
             _stopAllProblem = null;
             _vm.StopAllProblem = null;
-            if (_capturing) return;
+            if (_capturing || _updateInstalling) return; // 키를 고르는 동안·업데이트하는 동안은 단축키를 모두 푼다
 
             var used = new Dictionary<KeyCombo, string>();
             bool Register(KeyCombo k, string owner, Action onPressed, Action<string> onProblem)
@@ -474,12 +494,15 @@ namespace HotMacro.Views
 
         public void OpenSettings()
         {
+            if (_updateInstalling || _exiting) return; // 업데이트 중에 연 모달 창이 끝내기와 겹치지 않게
             var vm = new SettingsViewModel(_settings, _store.FilePath, _store.IsPortable, SystemTweaks.IsElevated())
             {
                 Problem = _stopAllProblem,
             };
             var w = new SettingsWindow(vm) { Owner = this, Topmost = Topmost };
             w.HotkeyCaptureChanged += HotkeyCaptureChanged;
+            bool installAfterClose = false;
+            w.CheckUpdateRequested += () => CheckUpdateFromSettings(w, vm, () => installAfterClose = true);
             w.RestartElevatedRequested += () =>
             {
                 _saveTimer.Stop();
@@ -509,6 +532,8 @@ namespace HotMacro.Views
             {
                 _settings.PropertyChanged -= onSettings;
             }
+            // 설정 창의 '지금 확인'에서 업데이트하기로 했다: 설정 창이 닫힌 뒤에 한다(모달 창 안에서 주 창을 끝내지 않게).
+            if (installAfterClose) InstallUpdate(confirmed: true);
         }
     }
 }

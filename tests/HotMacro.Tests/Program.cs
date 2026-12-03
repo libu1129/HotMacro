@@ -26,7 +26,11 @@ namespace HotMacro.Tests
             bool core = !args.Contains("--ui");
             bool ui = !args.Contains("--core");
 
-            if (core) CoreTests.RunAll();
+            if (core)
+            {
+                CoreTests.RunAll();
+                UpdateTests.RunAll();
+            }
             if (ui) UiTests.RunAll(outDir, args.Contains("--aero2"));
 
             Console.WriteLine();
