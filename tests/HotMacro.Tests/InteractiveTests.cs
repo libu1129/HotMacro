@@ -32,7 +32,7 @@ namespace HotMacro.Tests
         private static IntPtr _hwnd;
         private static int _clicks, _doubles, _rights, _wheel;
         private static Timer _watchdog;
-        private const int WatchdogMs = 240_000;
+        private const int WatchdogMs = 300_000; // 업데이트 단계(대기 상한 합 약 130초)까지 넉넉히
 
         /// <summary>자기 창 막기를 끈 실제 입력 장치(시험 창이 같은 프로세스라서).</summary>
         private sealed class TestSink : IInputSink
@@ -48,7 +48,8 @@ namespace HotMacro.Tests
             public bool IsOnScreen(int x, int y) => _inner.IsOnScreen(x, y);
         }
 
-        public static int Run(string outDir)
+        /// <param name="updateDry">세션 0 미리 돌리기(--update-dry): 업데이트 흐름만, 실제 입력 없이 창 메시지·UI 자동화로 누른다.</param>
+        public static int Run(string outDir, bool updateDry = false)
         {
             Directory.CreateDirectory(outDir);
             string resultPath = Path.Combine(outDir, "interactive-result.txt");
@@ -56,7 +57,9 @@ namespace HotMacro.Tests
             try
             {
                 Line($"HotMacro 대화형 시험 {DateTime.Now:yyyy-MM-dd HH:mm:ss} · 세션 {Process.GetCurrentProcess().SessionId} · {Environment.OSVersion}");
-                string why = WhyNotSafe();
+                _dryInput = updateDry;
+                if (updateDry) Line("미리 돌리기: 업데이트 흐름만, 실제 입력 없이(앞 창·단축키 판정은 하지 않음)");
+                string why = updateDry ? null : WhyNotSafe();
                 if (why != null)
                 {
                     Line("시작하지 않음: " + why);
@@ -69,7 +72,7 @@ namespace HotMacro.Tests
                 _watchdog = new Timer(_ => TimeOut(resultPath), null, WatchdogMs, Timeout.Infinite);
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 BuildWindow();
-                _win.ContentRendered += (s, e) => new Thread(() => Sequence(outDir)) { IsBackground = true }.Start();
+                _win.ContentRendered += (s, e) => new Thread(() => { if (updateDry) UpdateOnly(outDir); else Sequence(outDir); }) { IsBackground = true }.Start();
                 _win.Show();
                 app.Run();
                 code = _failures == 0 ? 0 : 1;
@@ -379,6 +382,12 @@ namespace HotMacro.Tests
 
                 // 11. 저장 위치가 모니터 사이 빈 곳일 때 창 보정(보통·최대화), 숫자 칸 닫기 저장
                 AppPlacementChecks(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "HotMacro.exe"));
+
+                // 12. 업데이트: 옛 판(1.0.0 표기, 가짜 서버)에서 실제 클릭으로 처음 질문·[업데이트]·확인 → 이 빌드로 바뀌어 다시 뜸
+                //     (시험 창을 옮기므로 맨 끝에 둔다)
+                try { UpdateFlow(outDir); }
+                catch (AbortException) { throw; }
+                catch (Exception ex) { Check("업데이트 흐름 진행", false, ex.ToString()); }
             }
             catch (AbortException ex)
             {

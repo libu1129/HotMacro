@@ -71,7 +71,7 @@ namespace HotMacro.Tests
 
         private const string Prefix = "https://github.com/libu1129/HotMacro/releases/download/";
 
-        private static string ReleaseJson(string tag, string assetName = "HotMacro.exe", string url = null, object size = null, string digest = "default",
+        internal static string ReleaseJson(string tag, string assetName = "HotMacro.exe", string url = null, object size = null, string digest = "default",
             bool prerelease = false, bool draft = false, bool withAssets = true)
         {
             url = url ?? Prefix + tag + "/" + assetName;
@@ -160,7 +160,7 @@ namespace HotMacro.Tests
         // ---------------- 가짜 GitHub 서버 ----------------
 
         /// <summary>127.0.0.1의 아주 작은 HTTP 서버. 길마다 돌려줄 것을 정해 둔다(요청 하나에 연결 하나).</summary>
-        private sealed class FakeServer : IDisposable
+        internal sealed class FakeServer : IDisposable
         {
             private readonly TcpListener _listener;
             private readonly Thread _thread;
@@ -169,9 +169,12 @@ namespace HotMacro.Tests
             public readonly List<string> UserAgents = new List<string>();
             public readonly List<string> Paths = new List<string>();
 
-            public FakeServer()
+            public FakeServer() : this(0) { }
+
+            /// <summary>port 0이면 빈 포트를 고른다. 사용자 화면 업데이트 시험은 옛 판에 넣어 둔 고정 포트를 쓴다.</summary>
+            public FakeServer(int port)
             {
-                _listener = new TcpListener(IPAddress.Loopback, 0);
+                _listener = new TcpListener(IPAddress.Loopback, port);
                 _listener.Start();
                 Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
                 _thread = new Thread(Loop) { IsBackground = true };
@@ -244,7 +247,7 @@ namespace HotMacro.Tests
             }
         }
 
-        private static string Sha(byte[] data)
+        internal static string Sha(byte[] data)
         {
             using (var sha = SHA256.Create())
                 return string.Concat(sha.ComputeHash(data).Select(x => x.ToString("x2")));
@@ -594,7 +597,7 @@ namespace HotMacro.Tests
         }
 
         /// <summary>그 프로세스의 WPF 주 창(제목이 HotMacro로 시작). 세션 0에서도 찾는다.</summary>
-        private static IntPtr FindMainWindow(int pid)
+        internal static IntPtr FindMainWindow(int pid)
         {
             IntPtr found = IntPtr.Zero;
             EnumWindows((h, _) =>
@@ -613,7 +616,7 @@ namespace HotMacro.Tests
         }
 
         /// <summary>창 안에서 그 글로 시작하는 글 요소를 UI 자동화로 찾는다(없으면 null).</summary>
-        private static string FindText(IntPtr window, string prefix)
+        internal static string FindText(IntPtr window, string prefix)
         {
             try
             {
